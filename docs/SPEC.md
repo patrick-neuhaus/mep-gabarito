@@ -17,8 +17,10 @@ o JSON corrigido. Backend FastAPI + Postgres + observabilidade. Sem auth.
 - Backend: Python 3.12, FastAPI, Pydantic v2, SQLAlchemy 2.0 (sync), psycopg 3,
   Alembic, uv. Obs: opentelemetry (auto-instr FastAPI), structlog,
   prometheus-fastapi-instrumentator.
-- Frontend: Node 22, Vite 5, React 18+, TypeScript strict, react-konva + konva,
-  Tailwind 3, @tanstack/react-query 5.
+- Frontend: Node 22, Vite 5, React 18+, TypeScript strict, Tailwind 3,
+  @tanstack/react-query 5. Render do editor = HTML/CSS (div-sobre-img + %),
+  NÃO Konva. Zoom/pan via `src/hooks/use-image-zoom-pan.ts` (reaproveitado do
+  supply-mep-v2). Drag/resize das caixas = mão-na-massa (delta do mouse ÷ zoom).
 - DB: Postgres 16. Infra: docker-compose.
 
 ## Repo layout
@@ -128,7 +130,7 @@ EditorState {
   items: Item[]
   selectedId: string | null
   view: { zoom: number, panX: number, panY: number }
-  bg: "color" | "faded" | "gray"           // default "color"
+  bg: "gray" | "color" | "faded"           // default "gray" (switch liga a cor)
   colorScheme: "duct" | "category" | "mono"// default "duct"
   addMode: boolean
 }
@@ -139,23 +141,39 @@ SET_STATUS, UNDO, REDO, SET_VIEW, SET_BG, SET_SCHEME, TOGGLE_ADD.
 Regra: qualquer mutação de `items` empilha snapshot em `past` e limpa `future`.
 Editar bbox/campo de item vindo da IA → `status` vira `corrigido`.
 
-### Canvas (Konva)
-- `Konva.Image` com o PNG. `bg` aplica filtro/overlay: `color` (sem filtro),
-  `faded` (overlay branco ~40%), `gray` (Grayscale + overlay). Default `color`.
-- Cada item = `Group` com `Rect` (a bbox) + label. `Transformer` no item
-  selecionado pra resize (anchors), drag pra mover. `type:"circular"` ainda edita
-  via retângulo (a forma é label/símbolo, mantém bbox).
-- Cor da caixa: `duct` (mapa de `cor`), `category` (mapa de `categoria`), `mono`
-  (uma cor de destaque). Selecionada sempre alto-contraste + alças.
-- **Zoom**: wheel = zoom no ponto do cursor (ajusta scale + position). **Pan**:
-  segura Espaço e arrasta, ou botão "mão". Obrigatórios (caixa ~12px).
-- add-mode: arrastar no vazio cria `Rect` novo → vira Item (`status:"novo"`,
+### Canvas (HTML/CSS — padrão reaproveitado do supply-mep)
+- `<img>` do PNG dentro de um container transformado por zoom/pan
+  (`use-image-zoom-pan.ts`, `transform: translate()+scale()`, `transformOrigin:0 0`).
+- **Fundo (cinza default + switch de cor):** o `<img>` recebe `filter: grayscale(1)`
+  por padrão (marcação salta). Um switch liga/desliga o filtro (cinza ↔ cor) pra
+  conferir a cor real do duto. As caixas ficam numa camada SEMPRE por cima do img
+  → nunca somem. (`bg`: `gray` default | `color`.) `faded` opcional = `opacity`/
+  overlay branco no img.
+- Cada item = `<div>`/`<button>` absoluto posicionado em **%**: `left=xMin/10`,
+  `top=yMin/10`, `width=(xMax-xMin)/10`, `height=(yMax-yMin)/10` (0-1000 → 0-100%).
+  Borda colorida + label. `type:"circular"` edita via retângulo (a forma é label).
+- Selecionado: ring alto-contraste + **8 alças** de resize (cantos+lados).
+- **Editar (mão-na-massa, ÷ zoom):** drag no corpo = mover; drag numa alça = resize.
+  Converter delta de mouse (screen px) → imagem px dividindo pelo `zoom`, depois px
+  → normalizado via `coords.ts` (`pxToNorm`). Estado canônico = normalizado.
+- Cor da caixa: `duct` (mapa de `cor`) default | `category` (mapa de `categoria`)
+  | `mono`. Selecionada sempre alto-contraste.
+- **Zoom**: wheel+ctrl/meta ancorado no cursor. **Pan**: botão-meio ou alt+arrasta
+  (do hook). Obrigatórios (caixa ~12px).
+- add-mode: arrastar no vazio cria caixa nova → Item (`status:"novo"`,
   `type:"rectangular"`, `cor:null`).
 
 ### Painel de propriedades
 Campos do item selecionado: `text` (input), `type` (select rect/circ), `cor`
 (select + livre), `categoria` (select + livre), `ambiguous` (checkbox → moldura
 amarela + `?`), `status` (badge, editável). Botão deletar.
+
+**Editor numérico de bbox** (padrão adotado do v1 `BboxNumericEditor`, NÃO copiar
+o código — refazer limpo): 4 inputs `yMin/xMin/yMax/xMax` (ou X/Y/W/H) em unidade
+**normalizada 0-1000**, com step/clamp, commit no blur/Enter, Escape restaura.
+Resolve resize/posição precisos por teclado sem depender do drag (caixa ø15 ~12px).
+Drag/alças = ajuste grosso; inputs numéricos = ajuste fino. Os dois editam o mesmo
+`bbox_2d` canônico.
 
 ### Fechar
 Valida itens → `POST /gabaritos` (TanStack mutation; `source_items` = itens

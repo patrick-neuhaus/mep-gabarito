@@ -1,10 +1,11 @@
 ---
 name: mep-frontend
 description: >
-  Frontend do mep-gabarito — Vite + React + TypeScript strict + react-konva +
-  Tailwind + TanStack Query. Use pra qualquer coisa em frontend/: tela de upload,
-  editor Konva (render, move/resize/add/delete, painel de propriedades, zoom/pan,
-  undo/redo, toggles), fechar/exportar. Obedece o contrato de coordenada.
+  Frontend do mep-gabarito — Vite + React + TypeScript strict + Tailwind +
+  TanStack Query. Render do editor = HTML/CSS (div-sobre-img em %, NÃO Konva).
+  Use pra qualquer coisa em frontend/: tela de upload, editor (render, zoom/pan
+  via use-image-zoom-pan, move/resize/add/delete mão-na-massa, painel de
+  propriedades, undo/redo, toggles), fechar/exportar. Obedece o contrato de coordenada.
 model: sonnet
 ---
 
@@ -17,7 +18,10 @@ componente mínimo que resolve, native/lib antes de código próprio.
 `frontend/` inteiro.
 
 ## Stack & convenções
-- Vite + React + TS (strict) + react-konva + konva + Tailwind + @tanstack/react-query.
+- Vite + React + TS (strict) + Tailwind + @tanstack/react-query.
+- Render do editor: HTML/CSS (div-sobre-`<img>` em %), zoom/pan via
+  `src/hooks/use-image-zoom-pan.ts` (já copiado do supply-mep), drag/resize
+  mão-na-massa (delta do mouse ÷ zoom). SEM Konva.
 - Estado do editor: `useReducer` + history stack pra undo/redo. Sem zustand/redux.
 - Arquivo kebab-case. Sem `any` salvo borda de lib sem types.
 
@@ -36,7 +40,7 @@ componente mínimo que resolve, native/lib antes de código próprio.
     add-mode+arrasta vazio=cria; Delete=remove; editar campo=atualiza (status→corrigido);
     ambíguo=moldura amarela+`?`; Ctrl+Z/Y=undo/redo.
   - Zoom (scroll no cursor) + pan (espaço+arrasta) **obrigatórios** (caixa ø15 ~12px).
-  - Toggle fundo: colorido (default) / desbotado / cinza — nunca força cinza.
+  - Fundo: cinza default (`filter: grayscale(1)` no img) + switch pra cor; caixas sempre por cima.
   - Toggle esquema de cor: por cor do duto (default) / por categoria / monocromático.
     Caixa selecionada sempre alto-contraste.
 - **Fechar**: valida (text não-vazio, bbox válido) → `POST /gabaritos` → baixa JSON

@@ -9,9 +9,11 @@
 - **Backend:** Python 3.12 + FastAPI + Pydantic v2 + SQLAlchemy 2.0 (sync) +
   psycopg 3 + Alembic. Deps via `uv`.
 - **DB:** Postgres 16.
-- **Frontend:** Vite + React + TypeScript (strict) + react-konva + Tailwind +
-  @tanstack/react-query. Estado do editor via `useReducer` + history stack
-  (undo/redo). Sem zustand/redux (YAGNI single-screen).
+- **Frontend:** Vite + React + TypeScript (strict) + Tailwind + @tanstack/react-query.
+  Render do editor = HTML/CSS (div-sobre-`<img>` em %, NÃO Konva), zoom/pan via
+  `src/hooks/use-image-zoom-pan.ts` (reaproveitado do supply-mep-v2), drag/resize
+  mão-na-massa (delta ÷ zoom). Estado via `useReducer` + history stack (undo/redo).
+  Sem zustand/redux, sem Konva (YAGNI single-screen).
 - **Observabilidade:** OpenTelemetry (auto-instrumentation FastAPI) + structlog
   (log JSON) + `prometheus-fastapi-instrumentator` (`/metrics`).
 - **Infra:** docker-compose (`db` + `api` + `web`). `docker compose up` sobe tudo.
@@ -59,8 +61,9 @@ mep-gabarito/
   dentro do editor; converte na borda; arredonda só no export.
 - **R3. Parser de entrada tolerante.** Schema variável da IA (com/sem `cor`) não
   pode quebrar. Item inválido vai pra lista de ignorados visível, não some.
-- **R4. Fundo do editor abre colorido.** Nunca força cinza (perde referência de
-  cor do duto). Fade é toggle.
+- **R4. Fundo do editor abre em cinza** (`filter: grayscale(1)` no `<img>`, a
+  marcação salta) com um **switch pra cor** (conferir a cor real do duto). As
+  caixas ficam numa camada sempre por cima → nunca somem ao trocar fundo.
 - **R5. Fechar = persiste no Postgres E baixa JSON** no schema do output da IA.
 - **R6. Migrations aditivas** via Alembic. Sem drop fora de janela explícita.
 - **R7. Observabilidade não é opcional.** Toda rota tem trace + log estruturado;
