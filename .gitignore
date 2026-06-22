@@ -11,4 +11,4 @@ __pycache__/
 .ruff_cache/
 postgres-data/
 _probe.txt
-runs/*.report.md
+runs/

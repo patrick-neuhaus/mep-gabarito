@@ -1,0 +1,20 @@
+[project]
+name = "mep-gabarito-backend"
+version = "0.1.0"
+description = "Backend FastAPI do mep-gabarito."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "fastapi",
+  "uvicorn[standard]",
+  "pydantic",
+  "pydantic-settings",
+  "sqlalchemy>=2",
+  "psycopg[binary]",
+  "alembic",
+  "structlog",
+  "opentelemetry-instrumentation-fastapi",
+  "prometheus-fastapi-instrumentator",
+]
+
+[tool.uv]
+package = false
