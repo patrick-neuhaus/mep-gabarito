@@ -14,6 +14,7 @@ import type { Item, ItemStatus, ItemType } from "../../lib/parse";
 import { useImageZoomPan } from "../../hooks/use-image-zoom-pan";
 import { BboxNumericEditor } from "./BboxNumericEditor";
 import type { EditorAction, EditorBg, EditorColorScheme, EditorImage, EditorState } from "./state";
+import { buildExport, downloadJson, exportFilename, postGabarito } from "../../api/gabaritos";
 
 interface EditorProps {
   state: EditorState;
@@ -85,6 +86,8 @@ export function Editor({ state, dispatch, onBack }: EditorProps) {
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [draftBox, setDraftBox] = useState<DraftBox>(null);
   const [addDraft, setAddDraft] = useState<BBoxNorm | null>(null);
+  const [closing, setClosing] = useState(false);
+  const [closeMsg, setCloseMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   const selectedItem = useMemo(
     () => state.items.find((item) => item.id === state.selectedId) ?? null,
@@ -219,6 +222,29 @@ export function Editor({ state, dispatch, onBack }: EditorProps) {
     dispatch({ type: "SELECT", id: null });
   }
 
+  async function handleClose() {
+    if (state.items.length === 0) {
+      setCloseMsg({ kind: "err", text: "Nenhuma caixa pra fechar." });
+      return;
+    }
+    const empty = state.items.filter((item) => item.text.trim() === "").length;
+    if (empty > 0) {
+      setCloseMsg({ kind: "err", text: `${empty} caixa(s) sem texto. Preencha antes de fechar.` });
+      return;
+    }
+    setClosing(true);
+    setCloseMsg(null);
+    try {
+      const { id } = await postGabarito(state);
+      downloadJson(exportFilename(activeImage.name), buildExport(state, new Date().toISOString()));
+      setCloseMsg({ kind: "ok", text: `Gabarito salvo (${id.slice(0, 8)}) e JSON baixado.` });
+    } catch (error) {
+      setCloseMsg({ kind: "err", text: error instanceof Error ? error.message : "Falha ao fechar." });
+    } finally {
+      setClosing(false);
+    }
+  }
+
   const imageStyle = getImageStyle(state.bg);
 
   return (
@@ -240,7 +266,21 @@ export function Editor({ state, dispatch, onBack }: EditorProps) {
         onZoomIn={zoomPan.zoomIn}
         onZoomOut={zoomPan.zoomOut}
         onFit={handleFitToView}
+        onClose={handleClose}
+        closing={closing}
       />
+
+      {closeMsg !== null ? (
+        <div
+          className={[
+            "px-4 py-2 text-sm",
+            closeMsg.kind === "ok" ? "bg-emerald-950/60 text-emerald-200" : "bg-red-950/60 text-red-200",
+          ].join(" ")}
+          role="status"
+        >
+          {closeMsg.text}
+        </div>
+      ) : null}
 
       <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_360px] border-t border-zinc-800">
         <div
@@ -348,6 +388,8 @@ interface EditorToolbarProps {
   onZoomIn: () => void;
   onZoomOut: () => void;
   onFit: () => void;
+  onClose: () => void;
+  closing: boolean;
 }
 
 function EditorToolbar({
@@ -367,6 +409,8 @@ function EditorToolbar({
   onZoomIn,
   onZoomOut,
   onFit,
+  onClose,
+  closing,
 }: EditorToolbarProps) {
   return (
     <header className="flex min-h-16 flex-wrap items-center gap-3 bg-zinc-950 px-4 py-3">
@@ -427,6 +471,15 @@ function EditorToolbar({
 
       <button type="button" className={toggleClass(addMode)} onClick={onToggleAdd}>
         Adicionar
+      </button>
+
+      <button
+        type="button"
+        className="h-9 rounded-md border border-emerald-400 bg-emerald-400 px-4 text-sm font-semibold text-zinc-950 hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-60"
+        onClick={onClose}
+        disabled={closing}
+      >
+        {closing ? "Fechando..." : "Fechar gabarito"}
       </button>
     </header>
   );
