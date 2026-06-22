@@ -1,5 +1,5 @@
 import { useReducer } from "react";
-import { EditorPlaceholder } from "./features/editor/EditorPlaceholder";
+import { Editor } from "./features/editor/Editor";
 import { editorReducer, initialEditorState, type EditorImage } from "./features/editor/state";
 import { UploadScreen } from "./features/upload/UploadScreen";
 import type { Item } from "./lib/parse";
@@ -27,5 +27,5 @@ export default function App() {
     return <UploadScreen onOpenEditor={handleOpenEditor} />;
   }
 
-  return <EditorPlaceholder state={state} onBack={handleBackToUpload} />;
+  return <Editor state={state} dispatch={dispatch} onBack={handleBackToUpload} />;
 }
