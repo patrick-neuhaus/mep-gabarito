@@ -27,7 +27,7 @@ type Point = {
   y: number;
 };
 
-type ResizeCorner = "nw" | "ne" | "sw" | "se";
+type ResizeCorner = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
 
 type DragState =
   | {
@@ -531,7 +531,7 @@ function BboxItem({ item, bbox, selected, colorScheme, image, onSelect, onMoveSt
 
       {selected ? (
         <>
-          {(["nw", "ne", "sw", "se"] as ResizeCorner[]).map((corner) => (
+          {(["nw", "n", "ne", "e", "se", "s", "sw", "w"] as ResizeCorner[]).map((corner) => (
             <button
               key={corner}
               type="button"
@@ -801,12 +801,12 @@ function resizeBBox(startBox: PixelBox, corner: ResizeCorner, dx: number, dy: nu
   let [x0, y0, x1, y1] = startBox;
   if (corner.includes("w")) {
     x0 += dx;
-  } else {
+  } else if (corner.includes("e")) {
     x1 += dx;
   }
   if (corner.includes("n")) {
     y0 += dy;
-  } else {
+  } else if (corner.includes("s")) {
     y1 += dy;
   }
 
@@ -935,11 +935,23 @@ function handlePositionClass(corner: ResizeCorner): string {
   if (corner === "nw") {
     return "left-0 top-0 -translate-x-1/2 -translate-y-1/2 cursor-nwse-resize";
   }
+  if (corner === "n") {
+    return "left-1/2 top-0 -translate-x-1/2 -translate-y-1/2 cursor-ns-resize";
+  }
   if (corner === "ne") {
     return "right-0 top-0 translate-x-1/2 -translate-y-1/2 cursor-nesw-resize";
   }
+  if (corner === "e") {
+    return "right-0 top-1/2 translate-x-1/2 -translate-y-1/2 cursor-ew-resize";
+  }
+  if (corner === "s") {
+    return "bottom-0 left-1/2 -translate-x-1/2 translate-y-1/2 cursor-ns-resize";
+  }
   if (corner === "sw") {
     return "bottom-0 left-0 -translate-x-1/2 translate-y-1/2 cursor-nesw-resize";
+  }
+  if (corner === "w") {
+    return "left-0 top-1/2 -translate-x-1/2 -translate-y-1/2 cursor-ew-resize";
   }
   return "bottom-0 right-0 translate-x-1/2 translate-y-1/2 cursor-nwse-resize";
 }
