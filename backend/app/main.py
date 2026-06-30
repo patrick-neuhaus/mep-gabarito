@@ -1,20 +1,36 @@
+import base64
+import binascii
 import logging
+import os
 from typing import Any
 from uuid import uuid4
 
 import structlog
-from fastapi import Body, Depends, FastAPI, HTTPException, status
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Response, status
+from fastapi.middleware.cors import CORSMiddleware
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry import trace
 from prometheus_client import Counter, Histogram
 from prometheus_fastapi_instrumentator import Instrumentator
 from pydantic import ValidationError
+from sqlalchemy import Select, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.coords import parse_items
 from app.db import get_session
-from app.models import Gabarito
-from app.schemas import GabaritoIn, GabaritoOut, Item
+from app.models import Dataset, Gabarito, Tile
+from app.schemas import (
+    DatasetCreate,
+    DatasetOut,
+    GabaritoIn,
+    GabaritoOut,
+    Item,
+    TileDetail,
+    TilesUploadIn,
+    TilesUploadOut,
+    TileSummary,
+)
 
 
 def configure_logging() -> None:
@@ -32,7 +48,24 @@ def configure_logging() -> None:
 
 configure_logging()
 
+
+def frontend_origins() -> list[str]:
+    origins = [
+        origin.strip()
+        for origin in os.environ.get("FRONTEND_ORIGINS", "http://localhost:5173").split(",")
+        if origin.strip()
+    ]
+    return origins or ["http://localhost:5173"]
+
+
 app = FastAPI(title="mep-gabarito")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=frontend_origins(),
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 FastAPIInstrumentor.instrument_app(app)
 Instrumentator().instrument(app).expose(app, endpoint="/metrics")
 logger = structlog.get_logger(__name__)
@@ -41,9 +74,172 @@ gabaritos_closed_total = Counter("gabaritos_closed_total", "Total de gabaritos f
 gabarito_items = Histogram("gabarito_items", "Quantidade de itens editados por gabarito.")
 
 
+def require_api_key(x_api_key: str | None = Header(default=None)) -> None:
+    expected = os.environ.get("API_KEY")
+    if expected and x_api_key != expected:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid api key")
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.post("/datasets", response_model=DatasetOut, status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_api_key)])
+def create_dataset(payload: DatasetCreate, session: Session = Depends(get_session)) -> DatasetOut:
+    existing = session.scalars(select(Dataset).where(Dataset.name == payload.name)).one_or_none()
+    if existing is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="dataset already exists")
+
+    dataset = Dataset(
+        id=uuid4(),
+        name=payload.name,
+        planta=payload.planta,
+        andar=payload.andar,
+        tile_w=payload.tile_w,
+        tile_h=payload.tile_h,
+        overlap=payload.overlap,
+    )
+
+    with tracer.start_as_current_span("datasets.create"):
+        session.add(dataset)
+        try:
+            session.commit()
+        except IntegrityError as error:
+            session.rollback()
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="dataset already exists") from error
+        session.refresh(dataset)
+
+    logger.info("dataset_created", dataset_name=dataset.name, tile_w=dataset.tile_w, tile_h=dataset.tile_h, overlap=dataset.overlap)
+    return _dataset_out(dataset, tile_count=0, ia_count=0)
+
+
+@app.get("/datasets", response_model=list[DatasetOut])
+def list_datasets(session: Session = Depends(get_session)) -> list[DatasetOut]:
+    rows = session.execute(_dataset_counts_stmt().order_by(Dataset.name)).all()
+    return [_dataset_out(dataset, tile_count, ia_count) for dataset, tile_count, ia_count in rows]
+
+
+@app.get("/datasets/{name}")
+def get_dataset(name: str, session: Session = Depends(get_session)) -> dict[str, Any]:
+    dataset_out = _get_dataset_out_or_404(session, name)
+    tiles = session.scalars(
+        select(Tile)
+        .join(Dataset)
+        .where(Dataset.name == name)
+        .order_by(Tile.row.asc(), Tile.col.asc())
+    ).all()
+
+    return {
+        "dataset": dataset_out,
+        "tiles": [_tile_summary(tile) for tile in tiles],
+    }
+
+
+@app.get("/datasets/{name}/tiles/{row}/{col}", response_model=TileDetail)
+def get_tile_detail(name: str, row: int, col: int, session: Session = Depends(get_session)) -> TileDetail:
+    tile = _get_tile_or_404(session, name, row, col)
+    return TileDetail(
+        row=tile.row,
+        col=tile.col,
+        image_width=tile.image_width,
+        image_height=tile.image_height,
+        gabarito_items=tile.gabarito_items,
+        ia_items=tile.ia_items,
+    )
+
+
+@app.get("/datasets/{name}/tiles/{row}/{col}/image")
+def get_tile_image(name: str, row: int, col: int, session: Session = Depends(get_session)) -> Response:
+    tile = _get_tile_or_404(session, name, row, col)
+    return Response(
+        content=tile.image_png,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
+
+
+@app.post("/datasets/{name}/tiles", response_model=TilesUploadOut, dependencies=[Depends(require_api_key)])
+def upload_dataset_tiles(
+    name: str,
+    payload: TilesUploadIn,
+    session: Session = Depends(get_session),
+) -> TilesUploadOut:
+    dataset = _get_dataset_model_or_404(session, name)
+    inserted = 0
+    updated = 0
+
+    with tracer.start_as_current_span("datasets.tiles.upsert"):
+        for tile_payload in payload.tiles:
+            image_png = _decode_png_b64(tile_payload.image_b64, tile_payload.row, tile_payload.col)
+            gabarito_items = _normalize_tile_items(
+                tile_payload.gabarito_items,
+                default_status="confirmado",
+                row=tile_payload.row,
+                col=tile_payload.col,
+                source="gabarito",
+            )
+            ia_items = (
+                None
+                if tile_payload.ia_items is None
+                else _normalize_tile_items(
+                    tile_payload.ia_items,
+                    default_status="ia",
+                    row=tile_payload.row,
+                    col=tile_payload.col,
+                    source="ia",
+                )
+            )
+
+            existing = session.scalars(
+                select(Tile).where(
+                    Tile.dataset_id == dataset.id,
+                    Tile.row == tile_payload.row,
+                    Tile.col == tile_payload.col,
+                )
+            ).one_or_none()
+
+            values = {
+                "image_width": tile_payload.image_width,
+                "image_height": tile_payload.image_height,
+                "image_png": image_png,
+                "gabarito_items": gabarito_items,
+                "ia_items": ia_items,
+            }
+
+            if existing is None:
+                session.add(
+                    Tile(
+                        id=uuid4(),
+                        dataset_id=dataset.id,
+                        row=tile_payload.row,
+                        col=tile_payload.col,
+                        **values,
+                    )
+                )
+                inserted += 1
+            else:
+                # Preserva IA existente quando o re-upload nao trouxe IA (gabarito-only).
+                if tile_payload.ia_items is None:
+                    values.pop("ia_items")
+                for key, value in values.items():
+                    setattr(existing, key, value)
+                updated += 1
+
+        session.commit()
+
+    logger.info("dataset_tiles_uploaded", dataset_name=name, inserted=inserted, updated=updated)
+    return TilesUploadOut(inserted=inserted, updated=updated)
+
+
+@app.delete("/datasets/{name}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_api_key)])
+def delete_dataset(name: str, session: Session = Depends(get_session)) -> Response:
+    dataset = _get_dataset_model_or_404(session, name)
+    with tracer.start_as_current_span("datasets.delete"):
+        session.delete(dataset)
+        session.commit()
+    logger.info("dataset_deleted", dataset_name=name)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @app.post("/gabaritos", response_model=GabaritoOut, status_code=status.HTTP_201_CREATED)
@@ -95,6 +291,118 @@ def _canonical_items(items: list[Item]) -> list[dict[str, Any]]:
     if ignored_items:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=ignored_items)
     return valid_items
+
+
+def _decode_png_b64(value: str, row: int, col: int) -> bytes:
+    encoded = value.split(",", 1)[1] if value.startswith("data:") and "," in value else value
+    try:
+        image_png = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError) as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"tile {row}_{col}: image_b64 is not valid base64",
+        ) from error
+
+    if not image_png.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"tile {row}_{col}: image_b64 must be a PNG",
+        )
+    return image_png
+
+
+def _normalize_tile_items(
+    raw_items: list[dict[str, Any]],
+    *,
+    default_status: str,
+    row: int,
+    col: int,
+    source: str,
+) -> list[dict[str, Any]]:
+    valid_items, ignored_items = parse_items(raw_items, default_status=default_status)
+    if ignored_items:
+        logger.warning(
+            "tile_items_ignored",
+            row=row,
+            col=col,
+            source=source,
+            ignored=len(ignored_items),
+        )
+    return valid_items
+
+
+def _dataset_counts_stmt() -> Select[tuple[Dataset, int, int]]:
+    return (
+        select(
+            Dataset,
+            func.count(Tile.id).label("tile_count"),
+            func.count(Tile.id).filter(Tile.ia_items.is_not(None)).label("ia_count"),
+        )
+        .outerjoin(Tile, Tile.dataset_id == Dataset.id)
+        .group_by(
+            Dataset.id,
+            Dataset.name,
+            Dataset.planta,
+            Dataset.andar,
+            Dataset.tile_w,
+            Dataset.tile_h,
+            Dataset.overlap,
+            Dataset.created_at,
+        )
+    )
+
+
+def _get_dataset_out_or_404(session: Session, name: str) -> DatasetOut:
+    row = session.execute(_dataset_counts_stmt().where(Dataset.name == name)).one_or_none()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="dataset not found")
+    dataset, tile_count, ia_count = row
+    return _dataset_out(dataset, tile_count, ia_count)
+
+
+def _get_dataset_model_or_404(session: Session, name: str) -> Dataset:
+    dataset = session.scalars(select(Dataset).where(Dataset.name == name)).one_or_none()
+    if dataset is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="dataset not found")
+    return dataset
+
+
+def _dataset_out(dataset: Dataset, tile_count: int, ia_count: int) -> DatasetOut:
+    return DatasetOut(
+        name=dataset.name,
+        planta=dataset.planta,
+        andar=dataset.andar,
+        tile_w=dataset.tile_w,
+        tile_h=dataset.tile_h,
+        overlap=dataset.overlap,
+        tile_count=int(tile_count or 0),
+        ia_count=int(ia_count or 0),
+    )
+
+
+def _tile_summary(tile: Tile) -> TileSummary:
+    ia_items = tile.ia_items
+    return TileSummary(
+        row=tile.row,
+        col=tile.col,
+        image_width=tile.image_width,
+        image_height=tile.image_height,
+        has_gabarito=True,
+        has_ia=ia_items is not None,
+        gabarito_count=len(tile.gabarito_items),
+        ia_count=0 if ia_items is None else len(ia_items),
+    )
+
+
+def _get_tile_or_404(session: Session, name: str, row: int, col: int) -> Tile:
+    tile = session.scalars(
+        select(Tile)
+        .join(Dataset)
+        .where(Dataset.name == name, Tile.row == row, Tile.col == col)
+    ).one_or_none()
+    if tile is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="tile not found")
+    return tile
 
 
 def _format_errors(errors: list[dict[str, Any]]) -> list[dict[str, Any]]:
