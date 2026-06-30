@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type MouseEvent, type RefObject } from "react";
 
 // Reaproveitado do supply-mep-v2 (apps/web/src/hooks/use-image-zoom-pan.ts).
-// Zoom estilo Figma (wheel+ctrl/meta, ancorado no cursor) + pan (botão-meio ou alt+arrasta).
-// Sensibilidade do zoom por roda/trackpad. Quanto maior, mais agressivo por "tick".
+// Versão StrictMode-safe: zoomRef/panRef como espelhos síncronos + applyZoomAt puro.
+// Zoom estilo Figma (ctrl/meta+wheel ancorado no cursor). Plain-wheel e pan são tratados no Editor.
 const WHEEL_ZOOM_SENSITIVITY = 0.0015;
 
 type Point = {
@@ -48,25 +48,54 @@ export function useImageZoomPan({
   const containerRef = useRef<HTMLDivElement>(null);
   const [zoom, setZoomState] = useState(() => clamp(initialZoom, minZoom, maxZoom));
   const [pan, setPanState] = useState<Point>({ x: 0, y: 0 });
-  const [dragStart, setDragStart] = useState<Point | null>(null);
+
+  // Espelhos síncronos do estado, lidos dentro de handlers (wheel) e no cálculo da âncora,
+  // sem setState aninhado — que o StrictMode duplicaria em dev, torcendo a âncora do zoom.
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const panRef = useRef(pan);
+  panRef.current = pan;
 
   const clampZoom = useCallback((value: number) => clamp(value, minZoom, maxZoom), [maxZoom, minZoom]);
 
   const setZoom = useCallback(
     (nextZoom: number | ((current: number) => number)) => {
-      setZoomState((current) => {
-        const raw = typeof nextZoom === "function" ? nextZoom(current) : nextZoom;
-        const next = clampZoom(raw);
-        onZoomChange?.(next);
-        return next;
-      });
+      const current = zoomRef.current;
+      const raw = typeof nextZoom === "function" ? nextZoom(current) : nextZoom;
+      const next = clampZoom(raw);
+      zoomRef.current = next;
+      setZoomState(next);
+      onZoomChange?.(next);
     },
     [clampZoom, onZoomChange],
   );
 
   const setPan = useCallback((nextPan: Point) => {
+    panRef.current = nextPan;
     setPanState(nextPan);
   }, []);
+
+  // Aplica um novo zoom ancorado em `anchor` (px no container), mexendo zoom e pan JUNTOS
+  // e de forma PURA — sem setState aninhado, senão o StrictMode aplica o pan 2x e a âncora escorrega.
+  const applyZoomAt = useCallback(
+    (rawZoom: number, anchor: Point) => {
+      const currentZoom = zoomRef.current;
+      const nextZoom = clampZoom(rawZoom);
+      if (nextZoom === currentZoom) return;
+      const ratio = nextZoom / currentZoom;
+      const currentPan = panRef.current;
+      const nextPan = {
+        x: anchor.x - (anchor.x - currentPan.x) * ratio,
+        y: anchor.y - (anchor.y - currentPan.y) * ratio,
+      };
+      zoomRef.current = nextZoom;
+      panRef.current = nextPan;
+      setZoomState(nextZoom);
+      setPanState(nextPan);
+      onZoomChange?.(nextZoom);
+    },
+    [clampZoom, onZoomChange],
+  );
 
   // Zoom ancorado: mantém o ponto `anchor` fixo na tela (default = centro do container).
   const zoomBy = useCallback(
@@ -74,29 +103,24 @@ export function useImageZoomPan({
       const container = containerRef.current;
       const point =
         anchor ?? (container ? { x: container.clientWidth / 2, y: container.clientHeight / 2 } : { x: 0, y: 0 });
-      setZoomState((current) => {
-        const next = clampZoom(current * factor);
-        const ratio = next / current;
-        setPanState((currentPan) => ({
-          x: point.x - (point.x - currentPan.x) * ratio,
-          y: point.y - (point.y - currentPan.y) * ratio,
-        }));
-        onZoomChange?.(next);
-        return next;
-      });
+      applyZoomAt(zoomRef.current * factor, point);
     },
-    [clampZoom, onZoomChange],
+    [applyZoomAt],
   );
 
   const zoomIn = useCallback(() => zoomBy(zoomFactor), [zoomBy, zoomFactor]);
   const zoomOut = useCallback(() => zoomBy(1 / zoomFactor), [zoomBy, zoomFactor]);
   const reset = useCallback(() => {
     const next = clampZoom(initialZoom);
+    zoomRef.current = next;
+    panRef.current = { x: 0, y: 0 };
     setZoomState(next);
     setPanState({ x: 0, y: 0 });
     onZoomChange?.(next);
   }, [clampZoom, initialZoom, onZoomChange]);
 
+  // ctrl/meta+wheel = zoom ancorado no cursor (StrictMode-safe via applyZoomAt).
+  // Plain-wheel sem modificador retorna cedo — pan é tratado no Editor.
   useEffect(() => {
     const container = containerRef.current;
     if (container === null) return;
@@ -111,42 +135,22 @@ export function useImageZoomPan({
         y: event.clientY - rect.top,
       };
 
-      // Zoom proporcional ao deslocamento da roda/trackpad (suave, estilo Figma).
+      // Zoom proporcional ao deslocamento da roda/trackpad (suave, estilo Figma),
+      // ancorado no cursor. applyZoomAt mexe zoom+pan juntos e puros (StrictMode-safe).
       const step = Math.exp(-event.deltaY * WHEEL_ZOOM_SENSITIVITY);
-      setZoomState((currentZoom) => {
-        const nextZoom = clampZoom(currentZoom * step);
-        const ratio = nextZoom / currentZoom;
-        setPanState((currentPan) => ({
-          x: mouse.x - (mouse.x - currentPan.x) * ratio,
-          y: mouse.y - (mouse.y - currentPan.y) * ratio,
-        }));
-        onZoomChange?.(nextZoom);
-        return nextZoom;
-      });
+      applyZoomAt(zoomRef.current * step, mouse);
     };
 
     container.addEventListener("wheel", handleWheel, { passive: false });
     return () => container.removeEventListener("wheel", handleWheel);
-  }, [clampZoom, onZoomChange]);
+  }, [applyZoomAt]);
 
-  const onMouseDown = useCallback(
-    (event: MouseEvent<HTMLDivElement>) => {
-      if (event.button !== 1 && !event.altKey) return;
-      event.preventDefault();
-      setDragStart({ x: event.clientX - pan.x, y: event.clientY - pan.y });
-    },
-    [pan.x, pan.y],
-  );
-
-  const onMouseMove = useCallback(
-    (event: MouseEvent<HTMLDivElement>) => {
-      if (!dragStart) return;
-      setPanState({ x: event.clientX - dragStart.x, y: event.clientY - dragStart.y });
-    },
-    [dragStart],
-  );
-
-  const stopDrag = useCallback(() => setDragStart(null), []);
+  // onMouseDown/Move/Up no containerProps ficam como no-ops: o pan é controlado inteiramente
+  // pelo Editor (space/alt/meio/arrasto-vazio), que usa setPan diretamente.
+  // Mantemos os handlers na API pública para não quebrar a assinatura, mas eles não fazem nada —
+  // o Editor NÃO os conecta ao viewport (evita dobrar o pan).
+  const noop = useCallback(() => undefined, []);
+  const noopMouse = useCallback((_event: MouseEvent<HTMLDivElement>) => undefined, []);
 
   return {
     zoom,
@@ -163,10 +167,10 @@ export function useImageZoomPan({
     },
     containerProps: {
       ref: containerRef,
-      onMouseDown,
-      onMouseMove,
-      onMouseUp: stopDrag,
-      onMouseLeave: stopDrag,
+      onMouseDown: noopMouse,
+      onMouseMove: noopMouse,
+      onMouseUp: noop,
+      onMouseLeave: noop,
     },
   };
 }

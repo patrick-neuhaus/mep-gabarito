@@ -256,7 +256,7 @@ function selectedIdExists(items: Item[], selectedId: string | null): boolean {
   return selectedId !== null && items.some((item) => item.id === selectedId);
 }
 
-function itemsEqual(left: Item[], right: Item[]): boolean {
+export function itemsEqual(left: Item[], right: Item[]): boolean {
   if (left.length !== right.length) {
     return false;
   }

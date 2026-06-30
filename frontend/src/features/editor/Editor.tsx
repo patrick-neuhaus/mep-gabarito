@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -20,6 +21,10 @@ interface EditorProps {
   state: EditorState;
   dispatch: Dispatch<EditorAction>;
   onBack: () => void;
+  /** Called when the user wants to save to the gallery without POST/download. */
+  onSave?: (items: Item[]) => void;
+  /** Save + mark validado + advance to next pending tile (review loop). */
+  onCorrigido?: (items: Item[]) => void;
 }
 
 type Point = {
@@ -80,7 +85,7 @@ const categoryColors: Record<string, string> = {
 const colorOptions = ["", "blue", "red", "orange", "green", "yellow", "purple", "cyan", "pink", "gray"];
 const categoryOptions = ["", "novo", "existente", "demolir", "revisar", "suprimento"];
 
-export function Editor({ state, dispatch, onBack }: EditorProps) {
+export function Editor({ state, dispatch, onBack, onSave, onCorrigido }: EditorProps) {
   const image = state.image;
   const zoomPan = useImageZoomPan({ minZoom: 0.1, maxZoom: 12, zoomFactor: 1.2 });
   const [dragState, setDragState] = useState<DragState | null>(null);
@@ -88,6 +93,17 @@ export function Editor({ state, dispatch, onBack }: EditorProps) {
   const [addDraft, setAddDraft] = useState<BBoxNorm | null>(null);
   const [closing, setClosing] = useState(false);
   const [closeMsg, setCloseMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  // --- Pan state (whiteboard model) ---
+  const [spaceHeld, setSpaceHeld] = useState(false);
+  const spaceHeldRef = useRef(false); // mirror síncrono — lido em mousedown sem closure defasado
+  const [isPanning, setIsPanning] = useState(false);
+  const panDragRef = useRef<{ startX: number; startY: number; panX: number; panY: number } | null>(null);
+  // panRef espelha zoomPan.pan para leitura dentro do listener nativo de wheel
+  const panRef = useRef(zoomPan.pan);
+  panRef.current = zoomPan.pan;
+  // ref para auto-fit: dispara uma vez por imagem
+  const didFitRef = useRef<string | null>(null);
 
   const selectedItem = useMemo(
     () => state.items.find((item) => item.id === state.selectedId) ?? null,
@@ -105,9 +121,82 @@ export function Editor({ state, dispatch, onBack }: EditorProps) {
     });
   }, [dispatch, zoomPan.pan.x, zoomPan.pan.y, zoomPan.zoom]);
 
+  // handleFitToView — centraliza a imagem inteira no viewport
+  const handleFitToView = useCallback(() => {
+    const viewport = zoomPan.containerProps.ref.current;
+    if (viewport === null || image === null) {
+      return;
+    }
+    const margin = 48;
+    const fitZoom = Math.min(
+      1,
+      Math.max(0.1, Math.min((viewport.clientWidth - margin) / image.width, (viewport.clientHeight - margin) / image.height)),
+    );
+    zoomPan.setZoom(fitZoom);
+    zoomPan.setPan({
+      x: Math.max(24, (viewport.clientWidth - image.width * fitZoom) / 2),
+      y: Math.max(24, (viewport.clientHeight - image.height * fitZoom) / 2),
+    });
+  }, [image, zoomPan]);
+
+  // Auto-fit ao abrir: dispara uma vez por imagem. Retenta a cada frame até o
+  // viewport ter dimensões reais — no mount o clientWidth pode ser 0 por um frame,
+  // e sem retry o fit nunca acontecia (abria em 100% no canto). Cap de ~2s.
+  useEffect(() => {
+    if (image === null) return;
+    if (didFitRef.current === image.name) return;
+    let raf = 0;
+    let tries = 0;
+    const tryFit = () => {
+      const viewport = zoomPan.containerProps.ref.current;
+      if ((!viewport || viewport.clientWidth === 0 || viewport.clientHeight === 0) && tries < 120) {
+        tries += 1;
+        raf = requestAnimationFrame(tryFit);
+        return;
+      }
+      if (!viewport || viewport.clientWidth === 0 || viewport.clientHeight === 0) return;
+      didFitRef.current = image.name;
+      handleFitToView();
+    };
+    raf = requestAnimationFrame(tryFit);
+    return () => cancelAnimationFrame(raf);
+  }, [image, handleFitToView, zoomPan.containerProps.ref]);
+
+  // centro do viewport para zoom por teclado
+  const viewportCenter = useCallback((): Point => {
+    const container = zoomPan.containerProps.ref.current;
+    if (!container) return { x: 0, y: 0 };
+    return { x: container.clientWidth / 2, y: container.clientHeight / 2 };
+  }, [zoomPan.containerProps.ref]);
+
+  // --- Plain-wheel = pan (listener nativo no viewport) ---
+  useEffect(() => {
+    const container = zoomPan.containerProps.ref.current;
+    if (!container) return;
+    const handleWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey) return; // deixa o hook tratar zoom
+      event.preventDefault();
+      const dx = event.shiftKey ? event.deltaY : event.deltaX;
+      const dy = event.shiftKey ? 0 : event.deltaY;
+      zoomPan.setPan({ x: panRef.current.x - dx, y: panRef.current.y - dy });
+    };
+    container.addEventListener("wheel", handleWheel, { passive: false });
+    return () => container.removeEventListener("wheel", handleWheel);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [zoomPan.containerProps.ref, zoomPan.setPan]);
+
+  // --- Space-to-pan + teclado zoom/fit ---
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
-      if (isEditableTarget(event.target)) {
+      if (isEditableTarget(event.target)) return;
+
+      // Space → pan mode
+      if (event.code === "Space") {
+        event.preventDefault();
+        if (!event.repeat) {
+          spaceHeldRef.current = true;
+          setSpaceHeld(true);
+        }
         return;
       }
 
@@ -117,23 +206,51 @@ export function Editor({ state, dispatch, onBack }: EditorProps) {
         dispatch({ type: event.shiftKey ? "REDO" : "UNDO" });
         return;
       }
-
       if ((event.ctrlKey || event.metaKey) && key === "y") {
         event.preventDefault();
         dispatch({ type: "REDO" });
         return;
       }
-
       if ((event.key === "Delete" || event.key === "Backspace") && state.selectedId !== null) {
         event.preventDefault();
         dispatch({ type: "DELETE", id: state.selectedId });
+        return;
+      }
+
+      // Zoom teclado estilo Figma
+      if (event.key === "+" || event.key === "=") {
+        event.preventDefault();
+        zoomPan.zoomBy(1.2, viewportCenter());
+        return;
+      }
+      if (event.key === "-" || event.key === "_") {
+        event.preventDefault();
+        zoomPan.zoomBy(1 / 1.2, viewportCenter());
+        return;
+      }
+      if (event.key === "0") {
+        event.preventDefault();
+        handleFitToView();
+        return;
+      }
+    }
+
+    function handleKeyUp(event: KeyboardEvent) {
+      if (event.code === "Space") {
+        spaceHeldRef.current = false;
+        setSpaceHeld(false);
       }
     }
 
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [dispatch, state.selectedId]);
+    window.addEventListener("keyup", handleKeyUp);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keyup", handleKeyUp);
+    };
+  }, [dispatch, handleFitToView, state.selectedId, viewportCenter, zoomPan]);
 
+  // --- Move/resize/add drag (listeners globais, só quando dragState ativo) ---
   useEffect(() => {
     if (image === null || dragState === null) {
       return;
@@ -186,32 +303,73 @@ export function Editor({ state, dispatch, onBack }: EditorProps) {
     };
   }, [dispatch, dragState, image, zoomPan]);
 
+  // --- Pan drag (mousemove/mouseup globais, só quando panDragRef ativo) ---
+  useEffect(() => {
+    function handlePanMove(event: MouseEvent) {
+      if (!panDragRef.current) return;
+      zoomPan.setPan({
+        x: panDragRef.current.panX + (event.clientX - panDragRef.current.startX),
+        y: panDragRef.current.panY + (event.clientY - panDragRef.current.startY),
+      });
+    }
+    function handlePanUp() {
+      if (!panDragRef.current) return;
+      panDragRef.current = null;
+      setIsPanning(false);
+    }
+    window.addEventListener("mousemove", handlePanMove);
+    window.addEventListener("mouseup", handlePanUp);
+    return () => {
+      window.removeEventListener("mousemove", handlePanMove);
+      window.removeEventListener("mouseup", handlePanUp);
+    };
+  }, [zoomPan]);
+
   if (image === null) {
     return null;
   }
   const activeImage = image;
   const viewportRef = zoomPan.containerProps.ref as unknown as RefObject<HTMLDivElement>;
 
-  function handleFitToView() {
-    const viewport = zoomPan.containerProps.ref.current;
-    if (viewport === null) {
+  // Inicia pan: space segurado, alt, botão-meio, ou arrasto vazio em modo normal
+  function startPan(event: ReactMouseEvent<HTMLDivElement>) {
+    panDragRef.current = {
+      startX: event.clientX,
+      startY: event.clientY,
+      panX: zoomPan.pan.x,
+      panY: zoomPan.pan.y,
+    };
+    setIsPanning(true);
+  }
+
+  function handleViewportMouseDown(event: ReactMouseEvent<HTMLDivElement>) {
+    // Space segurado → pan por cima de tudo, inclusive caixas
+    if (spaceHeldRef.current) {
+      event.preventDefault();
+      startPan(event);
       return;
     }
-
-    const margin = 48;
-    const fitZoom = Math.min(
-      1,
-      Math.max(0.1, Math.min((viewport.clientWidth - margin) / activeImage.width, (viewport.clientHeight - margin) / activeImage.height)),
-    );
-    zoomPan.setZoom(fitZoom);
-    zoomPan.setPan({
-      x: Math.max(24, (viewport.clientWidth - activeImage.width * fitZoom) / 2),
-      y: Math.max(24, (viewport.clientHeight - activeImage.height * fitZoom) / 2),
-    });
+    // Alt ou botão-meio → pan
+    if (event.altKey || event.button === 1) {
+      event.preventDefault();
+      startPan(event);
+      return;
+    }
+    // Botão esquerdo no viewport vazio (não numa caixa — caixas fazem stopPropagation):
+    // em add-mode → handleStageMouseDown cuida; senão pan (arrastar vazio = navegar)
+    if (event.button === 0 && !state.addMode) {
+      // O alvo chegou aqui pois caixas deram stopPropagation. É área vazia → pan.
+      event.preventDefault();
+      startPan(event);
+    }
   }
 
   function handleStageMouseDown(event: ReactMouseEvent<HTMLDivElement>) {
     if (!state.addMode || event.button !== 0 || event.altKey) {
+      return;
+    }
+    // Se espaço segurado → cede pro pan (não faz stopPropagation, pan assume no viewport)
+    if (spaceHeldRef.current) {
       return;
     }
 
@@ -247,6 +405,9 @@ export function Editor({ state, dispatch, onBack }: EditorProps) {
 
   const imageStyle = getImageStyle(state.bg);
 
+  // Cursor do viewport: isPanning > space > addMode > default
+  const viewportCursor = isPanning ? "grabbing" : spaceHeld ? "grab" : state.addMode ? "crosshair" : "default";
+
   return (
     <main className="flex h-screen min-h-screen flex-col bg-zinc-950 text-zinc-50">
       <EditorToolbar
@@ -258,6 +419,8 @@ export function Editor({ state, dispatch, onBack }: EditorProps) {
         canRedo={state.history.future.length > 0}
         zoom={zoomPan.zoom}
         onBack={onBack}
+        onSave={onSave !== undefined ? () => onSave(state.items) : undefined}
+        onCorrigido={onCorrigido !== undefined ? () => onCorrigido(state.items) : undefined}
         onBg={(bg) => dispatch({ type: "SET_BG", bg })}
         onScheme={(colorScheme) => dispatch({ type: "SET_SCHEME", colorScheme })}
         onToggleAdd={() => dispatch({ type: "TOGGLE_ADD" })}
@@ -282,14 +445,13 @@ export function Editor({ state, dispatch, onBack }: EditorProps) {
         </div>
       ) : null}
 
-      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_360px] border-t border-zinc-800">
+      <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden border-t border-zinc-800 max-lg:overflow-y-auto lg:grid-cols-[minmax(0,1fr)_minmax(300px,360px)]">
+        {/* Viewport: só ref do hook (para wheel-zoom); pan é gerido pelo handleViewportMouseDown */}
         <div
           className="relative min-h-0 overflow-hidden bg-zinc-900"
           ref={viewportRef}
-          onMouseDown={zoomPan.containerProps.onMouseDown}
-          onMouseMove={zoomPan.containerProps.onMouseMove}
-          onMouseUp={zoomPan.containerProps.onMouseUp}
-          onMouseLeave={zoomPan.containerProps.onMouseLeave}
+          style={{ cursor: viewportCursor }}
+          onMouseDown={handleViewportMouseDown}
           aria-label="Canvas do editor"
         >
           <div
@@ -319,8 +481,11 @@ export function Editor({ state, dispatch, onBack }: EditorProps) {
                   selected={item.id === state.selectedId}
                   colorScheme={state.colorScheme}
                   image={image}
+                  spaceHeldRef={spaceHeldRef}
                   onSelect={(id) => dispatch({ type: "SELECT", id })}
                   onMoveStart={(event) => {
+                    // Se espaço segurado → cede pro pan (não faz stopPropagation)
+                    if (spaceHeldRef.current) return;
                     if (event.button !== 0 || event.altKey) {
                       return;
                     }
@@ -380,6 +545,8 @@ interface EditorToolbarProps {
   canRedo: boolean;
   zoom: number;
   onBack: () => void;
+  onSave?: () => void;
+  onCorrigido?: () => void;
   onBg: (bg: EditorBg) => void;
   onScheme: (scheme: EditorColorScheme) => void;
   onToggleAdd: () => void;
@@ -401,6 +568,8 @@ function EditorToolbar({
   canRedo,
   zoom,
   onBack,
+  onSave,
+  onCorrigido,
   onBg,
   onScheme,
   onToggleAdd,
@@ -413,12 +582,12 @@ function EditorToolbar({
   closing,
 }: EditorToolbarProps) {
   return (
-    <header className="flex min-h-16 flex-wrap items-center gap-3 bg-zinc-950 px-4 py-3">
+    <header className="flex h-auto min-h-16 flex-wrap items-center gap-3 gap-y-2 overflow-x-hidden bg-zinc-950 px-4 py-3">
       <button type="button" className="rounded-md border border-zinc-700 px-3 py-2 text-sm hover:border-cyan-400" onClick={onBack}>
         Voltar
       </button>
 
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 basis-full lg:basis-0 lg:flex-1">
         <h1 className="truncate text-sm font-semibold text-zinc-100">{image.name}</h1>
         <p className="text-xs text-zinc-500">
           {image.width} x {image.height}px
@@ -459,34 +628,60 @@ function EditorToolbar({
         </button>
       </ToolbarGroup>
 
-      <select
-        className="h-9 rounded-md border border-zinc-700 bg-zinc-950 px-2 text-sm text-zinc-100 outline-none focus:border-cyan-400"
-        value={colorScheme}
-        onChange={(event) => onScheme(event.currentTarget.value as EditorColorScheme)}
-      >
-        <option value="duct">Cor do duto</option>
-        <option value="category">Categoria</option>
-        <option value="mono">Mono</option>
-      </select>
+      <div className="flex shrink-0 items-center gap-2">
+        <select
+          className="h-9 rounded-md border border-zinc-700 bg-zinc-950 px-2 text-sm text-zinc-100 outline-none focus:border-cyan-400"
+          value={colorScheme}
+          onChange={(event) => onScheme(event.currentTarget.value as EditorColorScheme)}
+        >
+          <option value="duct">Cor do duto</option>
+          <option value="category">Categoria</option>
+          <option value="mono">Mono</option>
+        </select>
 
-      <button type="button" className={toggleClass(addMode)} onClick={onToggleAdd}>
-        Adicionar
-      </button>
+        <button type="button" className={toggleClass(addMode)} onClick={onToggleAdd}>
+          Adicionar
+        </button>
+      </div>
+
+      <div className="flex shrink-0 items-center gap-2">
+      {onSave !== undefined && (
+        <button
+          type="button"
+          className="h-9 rounded-md border border-cyan-400 px-4 text-sm font-semibold text-cyan-300 hover:bg-cyan-950/40"
+          onClick={onSave}
+        >
+          Salvar
+        </button>
+      )}
 
       <button
         type="button"
-        className="h-9 rounded-md border border-emerald-400 bg-emerald-400 px-4 text-sm font-semibold text-zinc-950 hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-60"
+        className="h-9 rounded-md border border-zinc-700 px-3 text-sm text-zinc-400 hover:border-zinc-500 hover:text-zinc-200 disabled:cursor-not-allowed disabled:opacity-60"
         onClick={onClose}
         disabled={closing}
+        title="Exporta o JSON + grava no Postgres"
       >
         {closing ? "Fechando..." : "Fechar gabarito"}
       </button>
+
+        {onCorrigido !== undefined && (
+        <button
+          type="button"
+          className="h-9 rounded-md bg-emerald-500 px-5 text-sm font-bold text-zinc-950 hover:bg-emerald-400"
+          onClick={onCorrigido}
+          title="Marcar corrigido e ir pro próximo tile"
+        >
+          Corrigido →
+        </button>
+        )}
+      </div>
     </header>
   );
 }
 
 function ToolbarGroup({ children }: { children: ReactNode }) {
-  return <div className="flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 p-1">{children}</div>;
+  return <div className="flex shrink-0 items-center gap-2 rounded-md border border-zinc-800 bg-zinc-900 p-1">{children}</div>;
 }
 
 interface BboxItemProps {
@@ -495,12 +690,13 @@ interface BboxItemProps {
   selected: boolean;
   colorScheme: EditorColorScheme;
   image: EditorImage;
+  spaceHeldRef: RefObject<boolean>;
   onSelect: (id: string) => void;
   onMoveStart: (event: ReactMouseEvent<HTMLDivElement>) => void;
   onResizeStart: (corner: ResizeCorner, event: ReactMouseEvent<HTMLButtonElement>) => void;
 }
 
-function BboxItem({ item, bbox, selected, colorScheme, image, onSelect, onMoveStart, onResizeStart }: BboxItemProps) {
+function BboxItem({ item, bbox, selected, colorScheme, image, spaceHeldRef, onSelect, onMoveStart, onResizeStart }: BboxItemProps) {
   const color = boxColor(item, colorScheme);
   const style = boxStyle(bbox, color, selected, item.ambiguous);
   const isTiny = isSmallBox(bbox, image);
@@ -516,7 +712,11 @@ function BboxItem({ item, bbox, selected, colorScheme, image, onSelect, onMoveSt
         event.stopPropagation();
         onSelect(item.id);
       }}
-      onMouseDown={onMoveStart}
+      onMouseDown={(event) => {
+        // Se espaço segurado → não faz stopPropagation; o pan assume no viewport
+        if (spaceHeldRef.current) return;
+        onMoveStart(event);
+      }}
     >
       <span
         className={[

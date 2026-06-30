@@ -33,7 +33,7 @@ def px_to_norm(
     return [y_min, x_min, y_max, x_max]
 
 
-def parse_items(data: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def parse_items(data: Any, default_status: str = "ia") -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     raw_items = _extract_items(data)
     valid_items: list[dict[str, Any]] = []
     ignored: list[dict[str, Any]] = []
@@ -60,7 +60,7 @@ def parse_items(data: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
                 "cor": raw_item.get("cor") if isinstance(raw_item.get("cor"), str) else None,
                 "categoria": raw_item.get("categoria") if isinstance(raw_item.get("categoria"), str) else None,
                 "ambiguous": raw_item.get("ambiguous") if isinstance(raw_item.get("ambiguous"), bool) else False,
-                "status": status if status in VALID_STATUSES else "ia",
+                "status": status if status in VALID_STATUSES else default_status,
                 "bbox_2d": bbox,
             }
         )
