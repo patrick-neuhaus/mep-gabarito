@@ -1,5 +1,9 @@
+import { useReducer, useRef, useState } from "react";
+import { patchTileGabarito, tileImageUrl } from "../../api/compare";
 import type { CompareResult, MatchedPair } from "../../lib/compare";
 import type { Item } from "../../lib/parse";
+import { Editor } from "../editor/Editor";
+import { editorReducer, initialEditorState } from "../editor/state";
 import { CompareOverlay } from "./CompareOverlay";
 
 interface CompareDetailProps {
@@ -18,6 +22,7 @@ interface CompareDetailProps {
   hasIa: boolean;
   result: CompareResult;
   onBack: () => void;
+  onGabaritoSaved: () => void;
 }
 
 export function CompareDetail({
@@ -36,12 +41,80 @@ export function CompareDetail({
   hasIa,
   result,
   onBack,
+  onGabaritoSaved,
 }: CompareDetailProps) {
+  const [editorState, editorDispatch] = useReducer(editorReducer, initialEditorState);
+  const [editing, setEditing] = useState(false);
+  const [saveMsg, setSaveMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const savedRef = useRef(false);
+
+  function enterEdit() {
+    editorDispatch({
+      type: "LOAD",
+      image: {
+        name: `${row}_${col}_gabarito.png`,
+        width: imageWidth,
+        height: imageHeight,
+        src: tileImageUrl(datasetName, row, col),
+      },
+      items: gabaritoItems,
+      source_items: gabaritoItems,
+    });
+    savedRef.current = false;
+    setSaveMsg(null);
+    setEditing(true);
+  }
+
+  // Ao sair do editor: recarrega a comparação só se algo foi persistido (acerto recalcula).
+  function exitEdit() {
+    setEditing(false);
+    if (savedRef.current) {
+      onGabaritoSaved();
+    }
+  }
+
+  function handleSaveGabarito(items: Item[]) {
+    setSaveMsg({ kind: "ok", text: "Salvando..." });
+    patchTileGabarito(datasetName, row, col, items)
+      .then((updated) => {
+        savedRef.current = true;
+        setSaveMsg({ kind: "ok", text: `Gabarito salvo no banco (${updated.gabarito_items.length} dutos).` });
+      })
+      .catch((err) => {
+        setSaveMsg({ kind: "err", text: err instanceof Error ? err.message : "Falha ao salvar." });
+      });
+  }
+
   const nomenclatura = result.matched.filter((pair) => pair.kind === "nomenclatura");
   const divergentes = result.matched.filter((pair) => pair.kind === "divergente");
   const matched =
     result.summary.matchedExato + result.summary.matchedNomenclatura + result.summary.matchedDivergente;
   const title = `Linha ${row} - Coluna ${col} - ${planta ?? "Planta"} ${andar ?? ""} | ${tile_w}x${tile_h} | overlap ${overlap}`;
+
+  if (editing) {
+    return (
+      <div className="relative h-screen">
+        <Editor
+          state={editorState}
+          dispatch={editorDispatch}
+          onBack={exitEdit}
+          onSave={handleSaveGabarito}
+          showClose={false}
+        />
+        {saveMsg !== null ? (
+          <div
+            className={[
+              "pointer-events-none fixed left-1/2 top-3 z-50 -translate-x-1/2 rounded-md px-4 py-2 text-sm font-semibold shadow-lg",
+              saveMsg.kind === "ok" ? "bg-emerald-500 text-zinc-950" : "bg-red-500 text-zinc-50",
+            ].join(" ")}
+            role="status"
+          >
+            {saveMsg.text}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
 
   return (
     <main className="flex h-screen min-h-screen flex-col bg-zinc-950 text-zinc-50">
@@ -61,6 +134,13 @@ export function CompareDetail({
           </p>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className="h-9 rounded-md bg-cyan-400 px-4 text-sm font-semibold text-zinc-950 hover:bg-cyan-300"
+            onClick={enterEdit}
+          >
+            Editar gabarito
+          </button>
           <SummaryBadge label="Exato" value={result.summary.matchedExato} className="border-emerald-400/50 text-emerald-300" />
           <SummaryBadge label="Nomenclatura" value={result.summary.matchedNomenclatura} className="border-amber-400/50 text-amber-300" />
           <SummaryBadge label="Faltando" value={result.summary.missing} className="border-red-400/50 text-red-300" />

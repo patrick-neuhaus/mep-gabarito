@@ -118,6 +118,10 @@ class TileDetail(BaseModel):
     ia_items: list[dict[str, Any]] | None
 
 
+class TileGabaritoPatch(BaseModel):
+    gabarito_items: list[dict[str, Any]]
+
+
 class TileUpload(BaseModel):
     row: int = Field(ge=0)
     col: int = Field(ge=0)

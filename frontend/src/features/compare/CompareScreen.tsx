@@ -329,6 +329,7 @@ export function CompareScreen({ route, navigate }: CompareScreenProps) {
         hasIa={selected.detail.ia_items !== null}
         result={selected.result}
         onBack={() => navigate(toDataset(datasetPayload.dataset.name))}
+        onGabaritoSaved={() => setDatasetReloadVersion((version) => version + 1)}
       />
     );
   }

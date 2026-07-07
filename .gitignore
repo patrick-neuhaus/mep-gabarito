@@ -12,3 +12,4 @@ __pycache__/
 postgres-data/
 _probe.txt
 runs/
+data/

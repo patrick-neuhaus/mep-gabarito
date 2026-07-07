@@ -25,6 +25,8 @@ interface EditorProps {
   onSave?: (items: Item[]) => void;
   /** Save + mark validado + advance to next pending tile (review loop). */
   onCorrigido?: (items: Item[]) => void;
+  /** "Fechar gabarito" (POST /gabaritos + download) — só no fluxo galeria. Default true. */
+  showClose?: boolean;
 }
 
 type Point = {
@@ -85,7 +87,7 @@ const categoryColors: Record<string, string> = {
 const colorOptions = ["", "blue", "red", "orange", "green", "yellow", "purple", "cyan", "pink", "gray"];
 const categoryOptions = ["", "novo", "existente", "demolir", "revisar", "suprimento"];
 
-export function Editor({ state, dispatch, onBack, onSave, onCorrigido }: EditorProps) {
+export function Editor({ state, dispatch, onBack, onSave, onCorrigido, showClose = true }: EditorProps) {
   const image = state.image;
   const zoomPan = useImageZoomPan({ minZoom: 0.1, maxZoom: 12, zoomFactor: 1.2 });
   const [dragState, setDragState] = useState<DragState | null>(null);
@@ -421,6 +423,7 @@ export function Editor({ state, dispatch, onBack, onSave, onCorrigido }: EditorP
         onBack={onBack}
         onSave={onSave !== undefined ? () => onSave(state.items) : undefined}
         onCorrigido={onCorrigido !== undefined ? () => onCorrigido(state.items) : undefined}
+        showClose={showClose}
         onBg={(bg) => dispatch({ type: "SET_BG", bg })}
         onScheme={(colorScheme) => dispatch({ type: "SET_SCHEME", colorScheme })}
         onToggleAdd={() => dispatch({ type: "TOGGLE_ADD" })}
@@ -547,6 +550,7 @@ interface EditorToolbarProps {
   onBack: () => void;
   onSave?: () => void;
   onCorrigido?: () => void;
+  showClose: boolean;
   onBg: (bg: EditorBg) => void;
   onScheme: (scheme: EditorColorScheme) => void;
   onToggleAdd: () => void;
@@ -570,6 +574,7 @@ function EditorToolbar({
   onBack,
   onSave,
   onCorrigido,
+  showClose,
   onBg,
   onScheme,
   onToggleAdd,
@@ -655,15 +660,17 @@ function EditorToolbar({
         </button>
       )}
 
-      <button
-        type="button"
-        className="h-9 rounded-md border border-zinc-700 px-3 text-sm text-zinc-400 hover:border-zinc-500 hover:text-zinc-200 disabled:cursor-not-allowed disabled:opacity-60"
-        onClick={onClose}
-        disabled={closing}
-        title="Exporta o JSON + grava no Postgres"
-      >
-        {closing ? "Fechando..." : "Fechar gabarito"}
-      </button>
+      {showClose && (
+        <button
+          type="button"
+          className="h-9 rounded-md border border-zinc-700 px-3 text-sm text-zinc-400 hover:border-zinc-500 hover:text-zinc-200 disabled:cursor-not-allowed disabled:opacity-60"
+          onClick={onClose}
+          disabled={closing}
+          title="Exporta o JSON + grava no Postgres"
+        >
+          {closing ? "Fechando..." : "Fechar gabarito"}
+        </button>
+      )}
 
         {onCorrigido !== undefined && (
         <button

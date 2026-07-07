@@ -27,6 +27,7 @@ from app.schemas import (
     GabaritoOut,
     Item,
     TileDetail,
+    TileGabaritoPatch,
     TilesUploadIn,
     TilesUploadOut,
     TileSummary,
@@ -156,6 +157,43 @@ def get_tile_image(name: str, row: int, col: int, session: Session = Depends(get
         content=tile.image_png,
         media_type="image/png",
         headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
+
+
+@app.patch(
+    "/datasets/{name}/tiles/{row}/{col}/gabarito",
+    response_model=TileDetail,
+    dependencies=[Depends(require_api_key)],
+)
+def patch_tile_gabarito(
+    name: str,
+    row: int,
+    col: int,
+    payload: TileGabaritoPatch,
+    session: Session = Depends(get_session),
+) -> TileDetail:
+    tile = _get_tile_or_404(session, name, row, col)
+    gabarito_items = _normalize_tile_items(
+        payload.gabarito_items,
+        default_status="confirmado",
+        row=row,
+        col=col,
+        source="gabarito",
+    )
+
+    with tracer.start_as_current_span("datasets.tiles.patch_gabarito"):
+        tile.gabarito_items = gabarito_items
+        session.commit()
+        session.refresh(tile)
+
+    logger.info("tile_gabarito_patched", dataset_name=name, row=row, col=col, count=len(gabarito_items))
+    return TileDetail(
+        row=tile.row,
+        col=tile.col,
+        image_width=tile.image_width,
+        image_height=tile.image_height,
+        gabarito_items=tile.gabarito_items,
+        ia_items=tile.ia_items,
     )
 
 

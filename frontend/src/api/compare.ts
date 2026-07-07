@@ -98,6 +98,19 @@ export async function deleteDataset(name: string): Promise<void> {
   });
 }
 
+export function patchTileGabarito(
+  name: string,
+  row: number,
+  col: number,
+  gabaritoItems: Item[],
+): Promise<TileDetail> {
+  return fetchJson<TileDetail>(`/datasets/${encodeURIComponent(name)}/tiles/${row}/${col}/gabarito`, {
+    method: "PATCH",
+    headers: mutationHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ gabarito_items: gabaritoItems }),
+  });
+}
+
 export function tileImageUrl(name: string, row: number, col: number): string {
   return `${API}/datasets/${encodeURIComponent(name)}/tiles/${row}/${col}/image`;
 }
