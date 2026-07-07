@@ -16,6 +16,7 @@ dependencies = [
   "structlog",
   "opentelemetry-instrumentation-fastapi",
   "prometheus-fastapi-instrumentator",
+  "google-genai",
 ]
 
 [tool.uv]

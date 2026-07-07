@@ -1,6 +1,7 @@
 import base64
 import binascii
 import io
+import json
 import logging
 import os
 from typing import Any
@@ -22,6 +23,7 @@ from sqlalchemy.orm import Session
 from app.coords import parse_items
 from app.db import get_session
 from app.export_png import collect_tile_boxes, dedup_export_boxes, render_export_png
+from app.gemini_premark import premark_tile_with_gemini
 from app.models import Dataset, Gabarito, Tile
 from app.schemas import (
     DatasetCreate,
@@ -130,10 +132,12 @@ def upload_dataset(
     tile_side: int = Form(...),
     overlap: int = Form(...),
     image: UploadFile = File(...),
+    legend: UploadFile = File(...),
     session: Session = Depends(get_session),
 ) -> DatasetOut:
     dataset_name = _validate_dataset_name(name)
     _validate_upload_params(tile_side, overlap)
+    legend_json = _read_legend_json(legend)
     existing = session.scalars(select(Dataset).where(Dataset.name == dataset_name)).one_or_none()
     if existing is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="dataset already exists")
@@ -152,6 +156,7 @@ def upload_dataset(
         tile_w=tile_side,
         tile_h=tile_side,
         overlap=overlap,
+        legend_json=legend_json,
         source_png=source_png,
     )
 
@@ -219,14 +224,7 @@ def get_dataset(name: str, session: Session = Depends(get_session)) -> dict[str,
 @app.get("/datasets/{name}/tiles/{row}/{col}", response_model=TileDetail)
 def get_tile_detail(name: str, row: int, col: int, session: Session = Depends(get_session)) -> TileDetail:
     tile = _get_tile_or_404(session, name, row, col)
-    return TileDetail(
-        row=tile.row,
-        col=tile.col,
-        image_width=tile.image_width,
-        image_height=tile.image_height,
-        gabarito_items=tile.gabarito_items,
-        ia_items=tile.ia_items,
-    )
+    return _tile_detail(tile)
 
 
 @app.get("/datasets/{name}/tiles/{row}/{col}/image")
@@ -237,6 +235,34 @@ def get_tile_image(name: str, row: int, col: int, session: Session = Depends(get
         media_type="image/png",
         headers={"Cache-Control": "public, max-age=31536000, immutable"},
     )
+
+
+@app.post(
+    "/datasets/{name}/tiles/{row}/{col}/premark",
+    response_model=TileDetail,
+    dependencies=[Depends(require_api_key)],
+)
+def premark_tile(name: str, row: int, col: int, session: Session = Depends(get_session)) -> TileDetail:
+    tile = _get_tile_or_404(session, name, row, col)
+    if tile.gabarito_items:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="tile already marked")
+    if tile.dataset.legend_json is None:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="dataset legend_json is missing")
+
+    try:
+        gabarito_items = premark_tile_with_gemini(tile.image_png, tile.dataset.legend_json)
+    except RuntimeError as error:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
+    except (json.JSONDecodeError, ValueError) as error:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="gemini returned invalid JSON") from error
+
+    with tracer.start_as_current_span("datasets.tiles.premark"):
+        tile.gabarito_items = gabarito_items
+        session.commit()
+        session.refresh(tile)
+
+    logger.info("tile_premarked", dataset_name=name, row=row, col=col, count=len(gabarito_items))
+    return _tile_detail(tile)
 
 
 @app.get("/datasets/{name}/export.png")
@@ -292,14 +318,7 @@ def patch_tile_gabarito(
         session.refresh(tile)
 
     logger.info("tile_gabarito_patched", dataset_name=name, row=row, col=col, count=len(gabarito_items))
-    return TileDetail(
-        row=tile.row,
-        col=tile.col,
-        image_width=tile.image_width,
-        image_height=tile.image_height,
-        gabarito_items=tile.gabarito_items,
-        ia_items=tile.ia_items,
-    )
+    return _tile_detail(tile)
 
 
 @app.post("/datasets/{name}/tiles", response_model=TilesUploadOut, dependencies=[Depends(require_api_key)])
@@ -483,6 +502,20 @@ def _open_png(source_png: bytes) -> Image.Image:
     return loaded
 
 
+def _read_legend_json(legend: UploadFile) -> Any:
+    if legend.filename is not None and not legend.filename.lower().endswith(".json"):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="legend must be a .json file")
+
+    try:
+        value = json.loads(legend.file.read())
+    except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as error:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="legend must be valid JSON") from error
+
+    if value in ({}, [], "", None):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="legend must be non-empty JSON")
+    return value
+
+
 def _axis_starts(dim: int, tile_side: int, overlap: int) -> list[int]:
     if dim <= tile_side:
         return [0]
@@ -543,6 +576,7 @@ def _dataset_counts_stmt() -> Select[tuple[Dataset, int, int]]:
             Dataset.tile_w,
             Dataset.tile_h,
             Dataset.overlap,
+            Dataset.legend_json,
             Dataset.created_at,
         )
     )
@@ -587,6 +621,17 @@ def _tile_summary(tile: Tile) -> TileSummary:
         has_ia=ia_items is not None,
         gabarito_count=len(tile.gabarito_items),
         ia_count=0 if ia_items is None else len(ia_items),
+    )
+
+
+def _tile_detail(tile: Tile) -> TileDetail:
+    return TileDetail(
+        row=tile.row,
+        col=tile.col,
+        image_width=tile.image_width,
+        image_height=tile.image_height,
+        gabarito_items=tile.gabarito_items,
+        ia_items=tile.ia_items,
     )
 
 

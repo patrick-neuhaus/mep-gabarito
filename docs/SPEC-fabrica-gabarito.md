@@ -158,3 +158,47 @@ Igual PRD §8, mais os **checks runnable** das §2/§4/§5 e:
    o grid de 48 tiles.
 3. Remonta (reuso `norm_to_px`) + dedup (IoU **OU** containment) + self-check emenda truncada.
 4. Export PNG (guard source_png NULL) + botão + **sample pro Patrick** → ajusta visibilidade.
+
+---
+
+## 10. F4 — Pré-marca com Gemini (extensão)
+
+Entre cortar e marcar: o Gemini pré-desenha os boxes; humano ajusta no editor (transição
+`ia`→`corrigido` já existe). Grava em `gabarito_items(status=ia)`.
+
+### 10.1 Dados
+- `datasets`: **+`legend_json jsonb null`** (legenda do pavimento; nullable pra datasets
+  antigos sobreviverem, **exigida na API do upload**).
+
+### 10.2 Upload (estende o endpoint F0)
+- `POST /datasets/upload` passa a aceitar TAMBÉM `legend` (UploadFile `.json`). Valida:
+  **JSON válido + não-vazio** → guarda em `legend_json`. **422** se faltar/inválido. (PNG
+  continua obrigatório.)
+
+### 10.3 Config Gemini
+- `GEMINI_API_KEY` + `GEMINI_MODEL` (=`gemini-3.5-flash`) via `app/config.py` (env; key em
+  `mep-gabarito/.env`, gitignored — R1). SDK: **google-genai** (add ao pyproject).
+
+### 10.4 Pré-marca (endpoint por tile)
+- `POST /datasets/{name}/tiles/{row}/{col}/premark`: chama Gemini com **[imagem do tile +
+  prompt fixo (`docs/f4-gemini/prompt-deteccao-dutos.md`) + `legend_json` do dataset como
+  contexto + response_schema (`docs/f4-gemini/schema_output.md`, structured output:
+  `response_mime_type=application/json`)]** → array JSON → mapeia CADA item:
+  `duct_bbox_2d`→`bbox_2d`, `duct_type`→`type`, `color`→`cor`, `text`→`text`, `status="ia"`,
+  `id=uuid`, `ambiguous=false` → grava `tile.gabarito_items`. Retorna `TileDetail`.
+- **Mapear EXPLÍCITO** `duct_bbox_2d`→`bbox_2d` (NÃO passar cru pro `parse_items` — a ordem
+  de `BBOX_KEYS` pegaria `tag_bbox_2d`, o rótulo). Descarta item sem `duct_bbox_2d` válido.
+  Ignora extras (`tag_bbox_2d`, `pathPoints`, `angle_deg`, `touches_tile_edge`) no v1.
+- Prompt/schema lidos de `docs/f4-gemini/` (resolve via `Path(__file__).parents[2]`).
+- `ponytail:` 1 call por tile; sem cache, sem fila no backend.
+- **Self-check:** mapeia um array Gemini fake (com `tag_bbox_2d` + `duct_bbox_2d`) → afirma
+  `bbox_2d == duct_bbox_2d` (NÃO o tag) e `status=="ia"`.
+
+### 10.5 Front
+- Upload: **+ 2º file input legenda (`.json`), obrigatório**; link pro template.
+- Botão **"Pré-marcar com IA"** no dataset → **fila front-driven**: pega tiles com
+  `gabarito_items` vazio, POSTa `premark` um a um, mostra `X/N`, para ao acabar.
+
+### 10.6 Fora do F4
+- Sem overwrite de tile já marcado (fila só processa vazios). Sem geometria de `pathPoints`.
+  Sem legenda por textarea. Sem retry sofisticado (re-rodar a fila retoma os que faltam).

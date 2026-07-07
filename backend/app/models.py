@@ -56,6 +56,7 @@ class Dataset(Base):
     tile_w: Mapped[int] = mapped_column(Integer, nullable=False)
     tile_h: Mapped[int] = mapped_column(Integer, nullable=False)
     overlap: Mapped[int] = mapped_column(Integer, nullable=False)
+    legend_json: Mapped[dict[str, Any] | list[Any] | None] = mapped_column(JSONB, nullable=True)
     source_png: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

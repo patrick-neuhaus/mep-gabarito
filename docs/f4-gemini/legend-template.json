@@ -1,0 +1,24 @@
+{
+  "pavimento": "PREENCHER (ex: 14P)",
+  "regra_geral": "Duto SEM TAG nao e lido. A tag (letra-codigo I/R/AE/E/O) e o filtro de entrada; a cor da linha classifica depois. Trecho sem tag e descartado mesmo batendo cor/forma.",
+  "dutos_novos": [
+    { "codigo": "I", "cor_linha": "ciano / turquesa (azul-claro)", "preenchimento": "vazio", "significado": "Insuflacao, isolamento INTERNO", "tipo": "rectangular" },
+    { "codigo": "I", "cor_linha": "azul-escuro / marinho (indigo)", "preenchimento": "vazio", "significado": "Insuflacao, isolamento TERMICO (externo)", "tipo": "rectangular" },
+    { "codigo": "R", "cor_linha": "laranja / ambar", "preenchimento": "vazio", "significado": "Retorno", "tipo": "rectangular" },
+    { "codigo": "AE", "cor_linha": "verde (vivo)", "preenchimento": "vazio", "significado": "Ar externo", "tipo": "rectangular" },
+    { "codigo": "E", "cor_linha": "vermelho / salmao (rosado)", "preenchimento": "vazio", "significado": "Exaustao", "tipo": "rectangular" },
+    { "codigo": "O", "cor_linha": "azul, formato REDONDO/oval", "preenchimento": "-", "significado": "Flexivel circular (marcador de diametro), as vezes com registro borboleta", "tipo": "circular" }
+  ],
+  "dutos_existentes": [
+    { "estilo": "borda PRETA continua", "significado": "existente a MANTER" },
+    { "estilo": "hachura diagonal AMARELA/oliva", "significado": "extracao de fumaca existente (rechapear)" },
+    { "estilo": "hachura diagonal VERMELHA", "significado": "existente a REAPROVEITAR/realocar" },
+    { "estilo": "borda VERMELHA TRACEJADA", "significado": "existente a RETIRAR/remover" }
+  ],
+  "nao_dutos_ignorar": [
+    "numeros entre parenteses (vazoes): (180), (240)",
+    "codigos de equipamento: FXSQ, UC, GR, DI, DL, DR, GI, UE, VAE, MFL, FI, PF, PORTA INSP.",
+    "difusores/grelhas e acessorios (borda MAGENTA/pink) — nao sao duto",
+    "cota de conexao escrita embaixo de caixa de equipamento (comum no codigo R)"
+  ]
+}
