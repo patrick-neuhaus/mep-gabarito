@@ -13,6 +13,7 @@ import {
   getDataset,
   getDatasets,
   getTile,
+  premarkTile,
   uploadDataset,
   uploadTiles,
   type DatasetOut,
@@ -67,6 +68,7 @@ interface NewDatasetValues {
   side: number;
   overlap: number;
   image: File;
+  legend: File;
 }
 
 interface ImportWarning {
@@ -99,6 +101,8 @@ export function CompareScreen({ route, navigate }: CompareScreenProps) {
   const [creatingDataset, setCreatingDataset] = useState(false);
   const [deletingDataset, setDeletingDataset] = useState(false);
   const [exportingDataset, setExportingDataset] = useState(false);
+  const [premarkingDataset, setPremarkingDataset] = useState(false);
+  const [premarkProgress, setPremarkProgress] = useState<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [datasetListVersion, setDatasetListVersion] = useState(0);
@@ -274,6 +278,7 @@ export function CompareScreen({ route, navigate }: CompareScreenProps) {
         tile_side: values.side,
         overlap: values.overlap,
         image: values.image,
+        legend: values.legend,
       });
       setUploadProgress("Dataset criado.");
       setShowCreateForm(false);
@@ -346,6 +351,49 @@ export function CompareScreen({ route, navigate }: CompareScreenProps) {
     } finally {
       setExportingDataset(false);
     }
+  }
+
+  async function handlePremarkDataset() {
+    if (datasetPayload === null || premarkingDataset) {
+      return;
+    }
+
+    const emptyTiles = datasetPayload.tiles
+      .filter((tile) => tile.gabarito_count === 0)
+      .sort((a, b) => compareTilePosition(a.row, a.col, b.row, b.col));
+
+    if (emptyTiles.length === 0) {
+      setPremarkProgress("Nenhum tile vazio para pre-marcar.");
+      return;
+    }
+
+    const datasetName = datasetPayload.dataset.name;
+    let errors = 0;
+    setPremarkingDataset(true);
+    setPremarkProgress(`0 de ${emptyTiles.length}`);
+    setError(null);
+
+    for (let index = 0; index < emptyTiles.length; index += 1) {
+      const tile = emptyTiles[index];
+      setPremarkProgress(`${index + 1} de ${emptyTiles.length}`);
+      try {
+        await premarkTile(datasetName, tile.row, tile.col);
+      } catch {
+        errors += 1;
+      }
+    }
+
+    setPremarkProgress(
+      errors === 0
+        ? `Concluido: ${emptyTiles.length} de ${emptyTiles.length}.`
+        : `Concluido: ${emptyTiles.length} de ${emptyTiles.length}, ${errors} erro(s).`,
+    );
+    if (errors > 0) {
+      setError(`${errors} tile(s) falharam na pre-marca; a fila continuou nos demais.`);
+    }
+    setPremarkingDataset(false);
+    setDatasetReloadVersion((version) => version + 1);
+    setDatasetListVersion((version) => version + 1);
   }
 
   function handleDatasetUploaded() {
@@ -463,7 +511,10 @@ export function CompareScreen({ route, navigate }: CompareScreenProps) {
               aggregate={aggregate}
               dataset={datasetPayload.dataset}
               exporting={exportingDataset}
+              premarking={premarkingDataset}
+              premarkProgress={premarkProgress}
               onExport={() => void handleExportDataset()}
+              onPremark={() => void handlePremarkDataset()}
             />
             {datasetPayload.tiles.length === 0 ? (
               <EmptyDatasetImportCard onImport={() => setShowImporter(true)} />
@@ -555,28 +606,40 @@ function NewDatasetForm({
   const [side, setSide] = useState(1200);
   const [overlap, setOverlap] = useState(125);
   const [image, setImage] = useState<File | null>(null);
+  const [legend, setLegend] = useState<File | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (image === null) {
-      setLocalError("Selecione um PNG da planta.");
+    const nextImage = image;
+    const nextLegend = legend;
+    const validationError = validateDatasetFiles(nextImage, nextLegend);
+    if (validationError !== null) {
+      setLocalError(validationError);
+      return;
+    }
+    if (nextImage === null || nextLegend === null) {
       return;
     }
     setLocalError(null);
-    onSubmit({ name: name.trim(), side, overlap, image });
+    onSubmit({ name: name.trim(), side, overlap, image: nextImage, legend: nextLegend });
   }
 
   function handleImageChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.currentTarget.files?.[0] ?? null;
-    const isPng = file === null || file.type === "image/png" || file.name.toLowerCase().endsWith(".png");
     setImage(file);
-    setLocalError(isPng ? null : "O arquivo precisa ser PNG.");
+    setLocalError(validateDatasetFiles(file, legend));
+  }
+
+  function handleLegendChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0] ?? null;
+    setLegend(file);
+    setLocalError(validateDatasetFiles(image, file));
   }
 
   return (
     <form className="mb-6 rounded-lg border border-zinc-800 bg-zinc-900 p-4" onSubmit={handleSubmit}>
-      <div className="grid gap-3 lg:grid-cols-[minmax(180px,1fr)_minmax(160px,220px)_minmax(160px,220px)_minmax(220px,1fr)_auto] lg:items-end">
+      <div className="grid gap-3 lg:grid-cols-[minmax(180px,1fr)_minmax(160px,220px)_minmax(160px,220px)_minmax(220px,1fr)_minmax(220px,1fr)_auto] lg:items-end">
         <label className="flex flex-col gap-1 text-sm text-zinc-300">
           Nome
           <input
@@ -631,6 +694,17 @@ function NewDatasetForm({
             type="file"
             className="h-10 rounded-md border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-400 file:mr-3 file:rounded-md file:border-0 file:bg-zinc-800 file:px-3 file:py-1 file:text-xs file:font-semibold file:text-zinc-100 hover:file:bg-zinc-700"
             onChange={handleImageChange}
+          />
+        </label>
+        <label className="flex flex-col gap-1 text-sm text-zinc-300">
+          Legenda JSON
+          <input
+            required
+            disabled={submitting}
+            accept="application/json,.json"
+            type="file"
+            className="h-10 rounded-md border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-400 file:mr-3 file:rounded-md file:border-0 file:bg-zinc-800 file:px-3 file:py-1 file:text-xs file:font-semibold file:text-zinc-100 hover:file:bg-zinc-700"
+            onChange={handleLegendChange}
           />
         </label>
         <div className="flex gap-2">
@@ -855,12 +929,18 @@ function AggregatePanel({
   aggregate,
   dataset,
   exporting,
+  premarking,
+  premarkProgress,
   onExport,
+  onPremark,
 }: {
   aggregate: AggregateSummary;
   dataset: DatasetOut;
   exporting: boolean;
+  premarking: boolean;
+  premarkProgress: string | null;
   onExport: () => void;
+  onPremark: () => void;
 }) {
   return (
     <section className="mb-6 rounded-lg border border-zinc-800 bg-zinc-900 p-4">
@@ -873,6 +953,14 @@ function AggregatePanel({
           <span className="rounded-md border border-cyan-400/50 px-3 py-1 text-xs font-semibold text-cyan-300">
             {aggregate.tilesWithIa}/{aggregate.tiles} com IA
           </span>
+          <button
+            type="button"
+            className="h-9 rounded-md border border-fuchsia-400/60 px-4 text-sm font-semibold text-fuchsia-200 hover:bg-fuchsia-950/40 disabled:cursor-not-allowed disabled:opacity-60"
+            disabled={premarking}
+            onClick={onPremark}
+          >
+            {premarking ? "Pre-marcando..." : "Pre-marcar com IA"}
+          </button>
           <button
             type="button"
             className="h-9 rounded-md bg-cyan-400 px-4 text-sm font-semibold text-zinc-950 hover:bg-cyan-300 disabled:cursor-not-allowed disabled:opacity-60"
@@ -896,6 +984,7 @@ function AggregatePanel({
         <p className="text-xs font-medium uppercase text-zinc-500">Acerto agregado</p>
         <p className="mt-1 text-2xl font-semibold text-emerald-300">{formatPct(aggregate.pctAcerto)}</p>
       </div>
+      {premarkProgress !== null ? <p className="mt-3 text-sm font-semibold text-fuchsia-200">{premarkProgress}</p> : null}
     </section>
   );
 }
@@ -1254,6 +1343,30 @@ function pushIgnoredWarnings(
 
 function withStatus(items: Item[], status: Item["status"]): Item[] {
   return items.map((item) => ({ ...item, status }));
+}
+
+function validateDatasetFiles(image: File | null, legend: File | null): string | null {
+  if (image === null) {
+    return "Selecione um PNG da planta.";
+  }
+  if (!isPngFile(image)) {
+    return "O arquivo da planta precisa ser PNG.";
+  }
+  if (legend === null) {
+    return "Selecione o JSON da legenda.";
+  }
+  if (!isJsonFile(legend)) {
+    return "A legenda precisa ser um JSON.";
+  }
+  return null;
+}
+
+function isPngFile(file: File): boolean {
+  return file.type === "image/png" || file.name.toLowerCase().endsWith(".png");
+}
+
+function isJsonFile(file: File): boolean {
+  return file.type === "application/json" || file.name.toLowerCase().endsWith(".json");
 }
 
 function isJsonOrPng(file: File): boolean {

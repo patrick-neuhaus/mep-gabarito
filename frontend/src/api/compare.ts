@@ -58,6 +58,7 @@ export interface UploadDatasetBody {
   tile_side: number;
   overlap: number;
   image: File;
+  legend: File;
 }
 
 export interface UploadTilesResult {
@@ -84,6 +85,7 @@ export function uploadDataset(body: UploadDatasetBody): Promise<DatasetOut> {
   form.set("tile_side", String(body.tile_side));
   form.set("overlap", String(body.overlap));
   form.set("image", body.image);
+  form.set("legend", body.legend);
 
   return fetchJson<DatasetOut>("/datasets/upload", {
     method: "POST",
@@ -129,6 +131,13 @@ export function patchTileGabarito(
     method: "PATCH",
     headers: mutationHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ gabarito_items: gabaritoItems }),
+  });
+}
+
+export function premarkTile(name: string, row: number, col: number): Promise<TileDetail> {
+  return fetchJson<TileDetail>(`/datasets/${encodeURIComponent(name)}/tiles/${row}/${col}/premark`, {
+    method: "POST",
+    headers: mutationHeaders(),
   });
 }
 
