@@ -26,7 +26,7 @@ import {
 import { compare, type CompareResult } from "../../lib/compare";
 import { readImageSize } from "../../lib/image";
 import { parseItems, type IgnoredItem, type Item } from "../../lib/parse";
-import { toDataset, toDatasets, toGallery, toTile, type Route } from "../../lib/routes";
+import { toDataset, toDatasets, toTile, type Route } from "../../lib/routes";
 import { CompareDetail } from "./CompareDetail";
 
 interface CompareScreenProps {
@@ -429,13 +429,15 @@ export function CompareScreen({ route, navigate }: CompareScreenProps) {
       <div className="mx-auto w-full max-w-screen-2xl px-4 py-6 sm:px-6 lg:px-8 lg:py-10">
         <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
           <div className="min-w-0">
-            <button
-              type="button"
-              className="mb-3 rounded-md border border-zinc-700 px-3 py-1.5 text-sm text-zinc-300 hover:border-zinc-500 hover:text-zinc-50"
-              onClick={selectedDatasetName === null ? () => navigate(toGallery()) : () => navigate(toDatasets())}
-            >
-              Voltar
-            </button>
+            {selectedDatasetName !== null ? (
+              <button
+                type="button"
+                className="mb-3 rounded-md border border-zinc-700 px-3 py-1.5 text-sm text-zinc-300 hover:border-zinc-500 hover:text-zinc-50"
+                onClick={() => navigate(toDatasets())}
+              >
+                Voltar
+              </button>
+            ) : null}
             <p className="text-sm font-medium uppercase text-cyan-300">mep-gabarito</p>
             <h1 className="mt-2 truncate text-3xl font-semibold">
               {datasetPayload === null ? "Datasets" : datasetPayload.dataset.name}
