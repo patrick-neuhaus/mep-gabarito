@@ -1,9 +1,10 @@
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.db import get_session
-from app.main import app
+from app.main import _axis_starts, app
 from app.models import Tile
 
 
@@ -137,3 +138,39 @@ def test_patch_tile_gabarito_drops_invalid_bbox():
     # Item invalido cai fora (parse_items tolerante), o valido persiste.
     assert len(body["gabarito_items"]) == 1
     assert body["gabarito_items"][0]["id"] == "ok"
+
+
+@pytest.mark.parametrize(
+    ("dim", "tile_side", "overlap"),
+    [
+        (499, 500, 100),
+        (500, 500, 100),
+        (501, 500, 100),
+        (1375, 500, 100),
+        (1301, 500, 100),
+    ],
+)
+def test_axis_starts_cover_full_dimension_without_out_of_bounds(dim, tile_side, overlap):
+    starts = _axis_starts(dim, tile_side, overlap)
+    stride = tile_side - overlap
+
+    assert starts[0] == 0
+    assert starts == sorted(set(starts))
+
+    covered = [False] * dim
+    for start in starts:
+        width = min(tile_side, dim - start)
+        assert start >= 0
+        assert width > 0
+        assert start + width <= dim
+        for pixel in range(start, start + width):
+            covered[pixel] = True
+
+    assert all(covered)
+
+    for left, right in zip(starts, starts[1:]):
+        advance = right - left
+        assert advance > 0
+        # ponytail: o fechamento final pode ser menor que stride para nao deixar faixa descoberta.
+        if right + tile_side < dim:
+            assert advance == stride

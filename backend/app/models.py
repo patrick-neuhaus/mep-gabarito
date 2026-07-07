@@ -56,6 +56,7 @@ class Dataset(Base):
     tile_w: Mapped[int] = mapped_column(Integer, nullable=False)
     tile_h: Mapped[int] = mapped_column(Integer, nullable=False)
     overlap: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_png: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -82,6 +83,8 @@ class Tile(Base):
     )
     row: Mapped[int] = mapped_column(Integer, nullable=False)
     col: Mapped[int] = mapped_column(Integer, nullable=False)
+    offset_x: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    offset_y: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
     image_width: Mapped[int] = mapped_column(Integer, nullable=False)
     image_height: Mapped[int] = mapped_column(Integer, nullable=False)
     image_png: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)

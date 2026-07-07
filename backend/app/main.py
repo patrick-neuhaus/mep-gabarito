@@ -1,15 +1,17 @@
 import base64
 import binascii
+import io
 import logging
 import os
 from typing import Any
 from uuid import uuid4
 
 import structlog
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Response, status
+from fastapi import Body, Depends, FastAPI, File, Form, Header, HTTPException, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry import trace
+from PIL import Image, UnidentifiedImageError
 from prometheus_client import Counter, Histogram
 from prometheus_fastapi_instrumentator import Instrumentator
 from pydantic import ValidationError
@@ -73,6 +75,7 @@ logger = structlog.get_logger(__name__)
 tracer = trace.get_tracer(__name__)
 gabaritos_closed_total = Counter("gabaritos_closed_total", "Total de gabaritos fechados com sucesso.")
 gabarito_items = Histogram("gabarito_items", "Quantidade de itens editados por gabarito.")
+MAX_TILES = 500
 
 
 def require_api_key(x_api_key: str | None = Header(default=None)) -> None:
@@ -113,6 +116,81 @@ def create_dataset(payload: DatasetCreate, session: Session = Depends(get_sessio
 
     logger.info("dataset_created", dataset_name=dataset.name, tile_w=dataset.tile_w, tile_h=dataset.tile_h, overlap=dataset.overlap)
     return _dataset_out(dataset, tile_count=0, ia_count=0)
+
+
+@app.post(
+    "/datasets/upload",
+    response_model=DatasetOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_api_key)],
+)
+def upload_dataset(
+    name: str = Form(...),
+    tile_side: int = Form(...),
+    overlap: int = Form(...),
+    image: UploadFile = File(...),
+    session: Session = Depends(get_session),
+) -> DatasetOut:
+    dataset_name = _validate_dataset_name(name)
+    _validate_upload_params(tile_side, overlap)
+    existing = session.scalars(select(Dataset).where(Dataset.name == dataset_name)).one_or_none()
+    if existing is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="dataset already exists")
+
+    source_png = image.file.read()
+    source_image = _open_png(source_png)
+    x_starts = _axis_starts(source_image.width, tile_side, overlap)
+    y_starts = _axis_starts(source_image.height, tile_side, overlap)
+    tile_count = len(x_starts) * len(y_starts)
+    if tile_count > MAX_TILES:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="image creates too many tiles")
+
+    dataset = Dataset(
+        id=uuid4(),
+        name=dataset_name,
+        tile_w=tile_side,
+        tile_h=tile_side,
+        overlap=overlap,
+        source_png=source_png,
+    )
+
+    with tracer.start_as_current_span("datasets.upload"):
+        session.add(dataset)
+        for row, offset_y in enumerate(y_starts):
+            for col, offset_x in enumerate(x_starts):
+                width = min(tile_side, source_image.width - offset_x)
+                height = min(tile_side, source_image.height - offset_y)
+                tile_image = source_image.crop((offset_x, offset_y, offset_x + width, offset_y + height))
+                session.add(
+                    Tile(
+                        id=uuid4(),
+                        dataset_id=dataset.id,
+                        row=row,
+                        col=col,
+                        offset_x=offset_x,
+                        offset_y=offset_y,
+                        image_width=width,
+                        image_height=height,
+                        image_png=_encode_png(tile_image),
+                        gabarito_items=[],
+                        ia_items=None,
+                    )
+                )
+        try:
+            session.commit()
+        except IntegrityError as error:
+            session.rollback()
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="dataset already exists") from error
+        session.refresh(dataset)
+
+    logger.info(
+        "dataset_uploaded",
+        dataset_name=dataset.name,
+        tile_side=tile_side,
+        overlap=overlap,
+        tile_count=tile_count,
+    )
+    return _dataset_out(dataset, tile_count=tile_count, ia_count=0)
 
 
 @app.get("/datasets", response_model=list[DatasetOut])
@@ -252,6 +330,8 @@ def upload_dataset_tiles(
                         dataset_id=dataset.id,
                         row=tile_payload.row,
                         col=tile_payload.col,
+                        offset_x=0,
+                        offset_y=0,
                         **values,
                     )
                 )
@@ -347,6 +427,57 @@ def _decode_png_b64(value: str, row: int, col: int) -> bytes:
             detail=f"tile {row}_{col}: image_b64 must be a PNG",
         )
     return image_png
+
+
+def _validate_dataset_name(value: str) -> str:
+    name = value.strip()
+    if name == "" or any(ch in name for ch in "/\\%") or ".." in name:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="invalid dataset name")
+    return name
+
+
+def _validate_upload_params(tile_side: int, overlap: int) -> None:
+    if not 500 <= tile_side <= 2000:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="tile_side must be between 500 and 2000")
+    if not 50 <= overlap <= 200:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="overlap must be between 50 and 200")
+    if overlap >= tile_side:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="overlap must be smaller than tile_side")
+
+
+def _open_png(source_png: bytes) -> Image.Image:
+    if not source_png.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="image must be a PNG")
+    try:
+        loaded = Image.open(io.BytesIO(source_png))
+        loaded.load()
+    except (UnidentifiedImageError, OSError) as error:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="image must be a valid PNG") from error
+    return loaded
+
+
+def _axis_starts(dim: int, tile_side: int, overlap: int) -> list[int]:
+    if dim <= tile_side:
+        return [0]
+
+    stride = tile_side - overlap
+    starts: list[int] = []
+    start = 0
+    while start + tile_side < dim:
+        starts.append(start)
+        start += stride
+
+    last = max(0, dim - tile_side)
+    # ponytail: fecha a borda com um tile curto; sem isso sobra faixa descoberta.
+    if not starts or last != starts[-1]:
+        starts.append(last)
+    return starts
+
+
+def _encode_png(image: Image.Image) -> bytes:
+    output = io.BytesIO()
+    image.save(output, format="PNG")
+    return output.getvalue()
 
 
 def _normalize_tile_items(
