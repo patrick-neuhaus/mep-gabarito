@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from app.coords import parse_items
 from app.db import get_session
+from app.export_png import collect_tile_boxes, dedup_export_boxes, render_export_png
 from app.models import Dataset, Gabarito, Tile
 from app.schemas import (
     DatasetCreate,
@@ -236,6 +237,32 @@ def get_tile_image(name: str, row: int, col: int, session: Session = Depends(get
         media_type="image/png",
         headers={"Cache-Control": "public, max-age=31536000, immutable"},
     )
+
+
+@app.get("/datasets/{name}/export.png")
+def export_dataset_png(name: str, session: Session = Depends(get_session)) -> Response:
+    dataset = _get_dataset_model_or_404(session, name)
+    if dataset.source_png is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="dataset nao criado via upload; source_png ausente",
+        )
+
+    tiles = session.scalars(
+        select(Tile)
+        .where(Tile.dataset_id == dataset.id)
+        .order_by(Tile.row.asc(), Tile.col.asc())
+    ).all()
+    with tracer.start_as_current_span("datasets.export_png"):
+        boxes = dedup_export_boxes(collect_tile_boxes(list(tiles)))
+        png = render_export_png(dataset.source_png, boxes)
+    logger.info(
+        "dataset_exported",
+        dataset_name=name,
+        raw_boxes=sum(len(tile.gabarito_items) for tile in tiles),
+        boxes=len(boxes),
+    )
+    return Response(content=png, media_type="image/png")
 
 
 @app.patch(
