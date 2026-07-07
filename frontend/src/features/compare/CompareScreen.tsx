@@ -8,11 +8,12 @@ import {
   type MutableRefObject,
 } from "react";
 import {
-  createDataset,
   deleteDataset,
+  downloadDatasetExport,
   getDataset,
   getDatasets,
   getTile,
+  uploadDataset,
   uploadTiles,
   type DatasetOut,
   type DatasetTiles,
@@ -65,6 +66,7 @@ interface NewDatasetValues {
   name: string;
   side: number;
   overlap: number;
+  image: File;
 }
 
 interface ImportWarning {
@@ -96,6 +98,8 @@ export function CompareScreen({ route, navigate }: CompareScreenProps) {
   const [loadingTiles, setLoadingTiles] = useState(false);
   const [creatingDataset, setCreatingDataset] = useState(false);
   const [deletingDataset, setDeletingDataset] = useState(false);
+  const [exportingDataset, setExportingDataset] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [datasetListVersion, setDatasetListVersion] = useState(0);
   const [datasetReloadVersion, setDatasetReloadVersion] = useState(0);
@@ -262,22 +266,35 @@ export function CompareScreen({ route, navigate }: CompareScreenProps) {
 
   async function handleCreateDataset(values: NewDatasetValues) {
     setCreatingDataset(true);
+    setUploadProgress("Enviando planta e cortando tiles...");
     setError(null);
     try {
-      const dataset = await createDataset({
+      const dataset = await uploadDataset({
         name: values.name,
-        tile_w: values.side,
-        tile_h: values.side,
+        tile_side: values.side,
         overlap: values.overlap,
+        image: values.image,
       });
+      setUploadProgress("Dataset criado.");
       setShowCreateForm(false);
       navigate(toDataset(dataset.name));
       setDatasetListVersion((version) => version + 1);
     } catch (err) {
-      setError(errorMessage(err, "Erro ao criar dataset."));
+      setError(errorMessage(err, "Erro ao criar dataset por upload."));
+      setUploadProgress(null);
     } finally {
       setCreatingDataset(false);
     }
+  }
+
+  function openCreateForm() {
+    setUploadProgress(null);
+    setShowCreateForm(true);
+  }
+
+  function closeCreateForm() {
+    setUploadProgress(null);
+    setShowCreateForm(false);
   }
 
   async function handleDeleteDataset() {
@@ -303,6 +320,31 @@ export function CompareScreen({ route, navigate }: CompareScreenProps) {
       setError(errorMessage(err, "Erro ao apagar dataset."));
     } finally {
       setDeletingDataset(false);
+    }
+  }
+
+  async function handleExportDataset() {
+    if (datasetPayload === null || exportingDataset) {
+      return;
+    }
+
+    const datasetName = datasetPayload.dataset.name;
+    setExportingDataset(true);
+    setError(null);
+    try {
+      const blob = await downloadDatasetExport(datasetName);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `${datasetName}-export.png`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(errorMessage(err, "Erro ao exportar planta."));
+    } finally {
+      setExportingDataset(false);
     }
   }
 
@@ -359,9 +401,9 @@ export function CompareScreen({ route, navigate }: CompareScreenProps) {
             <button
               type="button"
               className="h-10 rounded-md bg-cyan-400 px-4 text-sm font-semibold text-zinc-950 hover:bg-cyan-300"
-              onClick={() => setShowCreateForm((current) => !current)}
+              onClick={() => (showCreateForm ? closeCreateForm() : openCreateForm())}
             >
-              Novo dataset
+              Upload dataset
             </button>
           ) : (
             <div className="flex flex-wrap gap-2">
@@ -391,7 +433,8 @@ export function CompareScreen({ route, navigate }: CompareScreenProps) {
             {showCreateForm ? (
               <NewDatasetForm
                 submitting={creatingDataset}
-                onCancel={() => setShowCreateForm(false)}
+                progress={uploadProgress}
+                onCancel={closeCreateForm}
                 onSubmit={(values) => void handleCreateDataset(values)}
               />
             ) : null}
@@ -403,20 +446,25 @@ export function CompareScreen({ route, navigate }: CompareScreenProps) {
                 datasets={datasets}
                 scores={datasetScores}
                 onOpen={(name) => navigate(toDataset(name))}
-                onCreate={() => setShowCreateForm(true)}
+                onCreate={openCreateForm}
               />
             )}
           </>
         ) : loadingTiles ? (
           <LoadingPanel label="Carregando tiles e comparacoes..." />
         ) : datasetPayload === null ? (
-          <EmptyState onCreate={() => setShowCreateForm(true)} />
+          <EmptyState onCreate={openCreateForm} />
         ) : (
           <>
             {showImporter ? (
               <ImportTilesPanel dataset={datasetPayload.dataset} onUploaded={handleDatasetUploaded} />
             ) : null}
-            <AggregatePanel aggregate={aggregate} dataset={datasetPayload.dataset} />
+            <AggregatePanel
+              aggregate={aggregate}
+              dataset={datasetPayload.dataset}
+              exporting={exportingDataset}
+              onExport={() => void handleExportDataset()}
+            />
             {datasetPayload.tiles.length === 0 ? (
               <EmptyDatasetImportCard onImport={() => setShowImporter(true)} />
             ) : (
@@ -494,29 +542,46 @@ function DatasetCard({ dataset, score, onOpen }: { dataset: DatasetOut; score: D
 
 function NewDatasetForm({
   submitting,
+  progress,
   onSubmit,
   onCancel,
 }: {
   submitting: boolean;
+  progress: string | null;
   onSubmit: (values: NewDatasetValues) => void;
   onCancel: () => void;
 }) {
   const [name, setName] = useState("");
   const [side, setSide] = useState(1200);
   const [overlap, setOverlap] = useState(125);
+  const [image, setImage] = useState<File | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    onSubmit({ name: name.trim(), side, overlap });
+    if (image === null) {
+      setLocalError("Selecione um PNG da planta.");
+      return;
+    }
+    setLocalError(null);
+    onSubmit({ name: name.trim(), side, overlap, image });
+  }
+
+  function handleImageChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0] ?? null;
+    const isPng = file === null || file.type === "image/png" || file.name.toLowerCase().endsWith(".png");
+    setImage(file);
+    setLocalError(isPng ? null : "O arquivo precisa ser PNG.");
   }
 
   return (
     <form className="mb-6 rounded-lg border border-zinc-800 bg-zinc-900 p-4" onSubmit={handleSubmit}>
-      <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_160px_160px_auto] md:items-end">
+      <div className="grid gap-3 lg:grid-cols-[minmax(180px,1fr)_minmax(160px,220px)_minmax(160px,220px)_minmax(220px,1fr)_auto] lg:items-end">
         <label className="flex flex-col gap-1 text-sm text-zinc-300">
           Nome
           <input
             required
+            disabled={submitting}
             className="h-10 rounded-md border border-zinc-700 bg-zinc-950 px-3 text-sm text-zinc-100 outline-none focus:border-cyan-400"
             placeholder="Amazon 14P"
             value={name}
@@ -524,44 +589,70 @@ function NewDatasetForm({
           />
         </label>
         <label className="flex flex-col gap-1 text-sm text-zinc-300">
-          Lado (px)
+          <span className="flex items-center justify-between gap-2">
+            Lado
+            <span className="text-xs text-zinc-500">{side}px</span>
+          </span>
           <input
             required
-            min={1}
-            type="number"
-            className="h-10 rounded-md border border-zinc-700 bg-zinc-950 px-3 text-sm text-zinc-100 outline-none focus:border-cyan-400"
+            disabled={submitting}
+            min={500}
+            max={2000}
+            step={25}
+            type="range"
+            className="h-10 accent-cyan-400"
             value={side}
             onChange={(event) => setSide(Number(event.currentTarget.value))}
           />
         </label>
         <label className="flex flex-col gap-1 text-sm text-zinc-300">
-          Overlap (px)
+          <span className="flex items-center justify-between gap-2">
+            Overlap
+            <span className="text-xs text-zinc-500">{overlap}px</span>
+          </span>
           <input
             required
-            min={0}
-            type="number"
-            className="h-10 rounded-md border border-zinc-700 bg-zinc-950 px-3 text-sm text-zinc-100 outline-none focus:border-cyan-400"
+            disabled={submitting}
+            min={50}
+            max={200}
+            step={5}
+            type="range"
+            className="h-10 accent-cyan-400"
             value={overlap}
             onChange={(event) => setOverlap(Number(event.currentTarget.value))}
+          />
+        </label>
+        <label className="flex flex-col gap-1 text-sm text-zinc-300">
+          Planta PNG
+          <input
+            required
+            disabled={submitting}
+            accept="image/png"
+            type="file"
+            className="h-10 rounded-md border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-400 file:mr-3 file:rounded-md file:border-0 file:bg-zinc-800 file:px-3 file:py-1 file:text-xs file:font-semibold file:text-zinc-100 hover:file:bg-zinc-700"
+            onChange={handleImageChange}
           />
         </label>
         <div className="flex gap-2">
           <button
             type="submit"
             className="h-10 rounded-md bg-cyan-400 px-4 text-sm font-semibold text-zinc-950 hover:bg-cyan-300 disabled:cursor-not-allowed disabled:opacity-60"
-            disabled={submitting}
+            disabled={submitting || localError !== null}
           >
-            {submitting ? "Criando..." : "Criar"}
+            {submitting ? "Enviando..." : "Criar"}
           </button>
           <button
             type="button"
             className="h-10 rounded-md border border-zinc-700 px-4 text-sm font-semibold text-zinc-300 hover:border-zinc-500"
+            disabled={submitting}
             onClick={onCancel}
           >
             Cancelar
           </button>
         </div>
       </div>
+      {progress !== null ? <p className="mt-3 text-sm font-semibold text-cyan-200">{progress}</p> : null}
+      {localError !== null ? <p className="mt-3 text-sm font-semibold text-red-200">{localError}</p> : null}
     </form>
   );
 }
@@ -729,14 +820,14 @@ function EmptyState({ onCreate }: { onCreate: () => void }) {
       </div>
       <p className="mt-4 text-lg font-semibold text-zinc-100">Nenhum dataset encontrado</p>
       <p className="mt-2 max-w-xl text-sm leading-6 text-zinc-400">
-        Crie um dataset nomeado e importe os recortes pela interface.
+        Suba uma planta PNG para criar o dataset e gerar os tiles automaticamente.
       </p>
       <button
         type="button"
         className="mt-5 h-10 rounded-md bg-cyan-400 px-4 text-sm font-semibold text-zinc-950 hover:bg-cyan-300"
         onClick={onCreate}
       >
-        Novo dataset
+        Upload dataset
       </button>
     </section>
   );
@@ -760,7 +851,17 @@ function EmptyDatasetImportCard({ onImport }: { onImport: () => void }) {
   );
 }
 
-function AggregatePanel({ aggregate, dataset }: { aggregate: AggregateSummary; dataset: DatasetOut }) {
+function AggregatePanel({
+  aggregate,
+  dataset,
+  exporting,
+  onExport,
+}: {
+  aggregate: AggregateSummary;
+  dataset: DatasetOut;
+  exporting: boolean;
+  onExport: () => void;
+}) {
   return (
     <section className="mb-6 rounded-lg border border-zinc-800 bg-zinc-900 p-4">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -768,9 +869,19 @@ function AggregatePanel({ aggregate, dataset }: { aggregate: AggregateSummary; d
           <h2 className="text-base font-semibold text-zinc-100">{dataset.name}</h2>
           <p className="mt-1 text-sm text-zinc-400">{datasetContext(dataset)}</p>
         </div>
-        <span className="rounded-md border border-cyan-400/50 px-3 py-1 text-xs font-semibold text-cyan-300">
-          {aggregate.tilesWithIa}/{aggregate.tiles} com IA
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded-md border border-cyan-400/50 px-3 py-1 text-xs font-semibold text-cyan-300">
+            {aggregate.tilesWithIa}/{aggregate.tiles} com IA
+          </span>
+          <button
+            type="button"
+            className="h-9 rounded-md bg-cyan-400 px-4 text-sm font-semibold text-zinc-950 hover:bg-cyan-300 disabled:cursor-not-allowed disabled:opacity-60"
+            disabled={exporting}
+            onClick={onExport}
+          >
+            {exporting ? "Exportando..." : "Exportar planta"}
+          </button>
+        </div>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
