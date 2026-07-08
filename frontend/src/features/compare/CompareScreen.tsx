@@ -62,6 +62,7 @@ export function CompareScreen({ route, navigate }: CompareScreenProps) {
   const [exportingDataset, setExportingDataset] = useState(false);
   const [premarkingDataset, setPremarkingDataset] = useState(false);
   const [premarkProgress, setPremarkProgress] = useState<string | null>(null);
+  const [premarkLog, setPremarkLog] = useState<string[]>([]);
   const [uploadProgress, setUploadProgress] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [datasetListVersion, setDatasetListVersion] = useState(0);
@@ -290,29 +291,54 @@ export function CompareScreen({ route, navigate }: CompareScreenProps) {
     let errors = 0;
     setPremarkingDataset(true);
     setPremarkProgress(`0 de ${emptyTiles.length}`);
+    setPremarkLog([]);
     setError(null);
 
     for (let index = 0; index < emptyTiles.length; index += 1) {
       const tile = emptyTiles[index];
-      setPremarkProgress(`${index + 1} de ${emptyTiles.length}`);
+      const label = `r${tile.row}c${tile.col}`;
+      setPremarkProgress(`Pre-marcando ${index + 1}/${emptyTiles.length} (${label})...`);
       try {
-        await premarkTile(datasetName, tile.row, tile.col);
-      } catch {
+        const detail = await premarkTile(datasetName, tile.row, tile.col);
+        // update incremental: o card/contador viram amarelo NA HORA (nao so no fim)
+        applyPremarkResult(tile.row, tile.col, detail);
+        const line = `${label}: ${detail.gabarito_items.length} dutos`;
+        console.info(`[premark] ${line}`);
+        setPremarkLog((prev) => [...prev, line].slice(-50));
+      } catch (err) {
         errors += 1;
+        const msg = errorMessage(err, "falha");
+        console.error(`[premark] ${label}: ${msg}`);
+        setPremarkLog((prev) => [...prev, `${label}: ERRO — ${msg}`].slice(-50));
       }
     }
 
     setPremarkProgress(
       errors === 0
-        ? `Concluido: ${emptyTiles.length} de ${emptyTiles.length}.`
-        : `Concluido: ${emptyTiles.length} de ${emptyTiles.length}, ${errors} erro(s).`,
+        ? `Concluido: ${emptyTiles.length} tile(s) pre-marcado(s).`
+        : `Concluido: ${emptyTiles.length - errors}/${emptyTiles.length} ok, ${errors} erro(s) — veja o log abaixo.`,
     );
     if (errors > 0) {
       setError(`${errors} tile(s) falharam na pre-marca; a fila continuou nos demais.`);
     }
     setPremarkingDataset(false);
-    setDatasetReloadVersion((version) => version + 1);
-    setDatasetListVersion((version) => version + 1);
+  }
+
+  // Atualiza status/contagem do tile pre-marcado localmente (sem refetch/flash).
+  function applyPremarkResult(premarkRow: number, premarkCol: number, detail: TileDetail) {
+    const status = deriveTileStatus(detail.gabarito_items);
+    setDatasetPayload((prev) =>
+      prev === null
+        ? prev
+        : {
+            ...prev,
+            tiles: prev.tiles.map((tile) =>
+              tile.row === premarkRow && tile.col === premarkCol
+                ? { ...tile, status, gabarito_count: detail.gabarito_items.length }
+                : tile,
+            ),
+          },
+    );
   }
 
   function openCreateForm() {
@@ -438,6 +464,7 @@ export function CompareScreen({ route, navigate }: CompareScreenProps) {
               exporting={exportingDataset}
               premarking={premarkingDataset}
               premarkProgress={premarkProgress}
+              premarkLog={premarkLog}
               onExport={() => void handleExportDataset()}
               onPremark={() => void handlePremarkDataset()}
               onReviewPending={() => {
@@ -897,6 +924,7 @@ function ProductionPanel({
   exporting,
   premarking,
   premarkProgress,
+  premarkLog,
   onExport,
   onPremark,
   onReviewPending,
@@ -906,6 +934,7 @@ function ProductionPanel({
   exporting: boolean;
   premarking: boolean;
   premarkProgress: string | null;
+  premarkLog: string[];
   onExport: () => void;
   onPremark: () => void;
   onReviewPending: () => void;
@@ -962,6 +991,15 @@ function ProductionPanel({
         <p className="mt-2 text-xs font-semibold uppercase text-zinc-500">{progress}% revisado</p>
       </div>
       {premarkProgress !== null ? <p className="mt-3 text-sm font-semibold text-fuchsia-200">{premarkProgress}</p> : null}
+      {premarkLog.length > 0 ? (
+        <div className="mt-2 max-h-40 overflow-y-auto rounded-md border border-zinc-800 bg-zinc-950 p-2 font-mono text-xs leading-5 text-zinc-400">
+          {premarkLog.map((line, index) => (
+            <div key={index} className={line.includes("ERRO") ? "text-red-300" : ""}>
+              {line}
+            </div>
+          ))}
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -1119,6 +1157,11 @@ function statusTone(status: TileProductionStatus): "zinc" | "emerald" | "amber" 
     return "amber";
   }
   return "zinc";
+}
+
+function deriveTileStatus(items: Item[]): TileSummary["status"] {
+  if (items.length === 0) return "vazio";
+  return items.every((item) => item.status === "ia") ? "pre_marcado" : "revisado";
 }
 
 function countProduction(tiles: TileSummary[]): ProductionCounts {

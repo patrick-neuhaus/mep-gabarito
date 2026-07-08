@@ -255,6 +255,11 @@ def premark_tile(name: str, row: int, col: int, session: Session = Depends(get_s
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
     except (json.JSONDecodeError, ValueError) as error:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="gemini returned invalid JSON") from error
+    except Exception as error:
+        # ponytail: chamada externa (Gemini) — qualquer falha (quota/429/safety/rede) vira
+        # 502 com a razao legivel + log, em vez de 500 mudo. Observabilidade da fila.
+        logger.error("premark_failed", dataset_name=name, row=row, col=col, error=str(error))
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"gemini falhou: {error}") from error
 
     with tracer.start_as_current_span("datasets.tiles.premark"):
         tile.gabarito_items = gabarito_items
