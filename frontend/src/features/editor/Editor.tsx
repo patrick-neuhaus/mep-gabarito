@@ -549,6 +549,12 @@ export function Editor({ state, dispatch, onBack, onSave, onCorrigido, onPreviou
           <div className="pointer-events-none absolute bottom-4 left-4 rounded-md border border-zinc-700 bg-zinc-950/80 px-3 py-2 text-xs text-zinc-300">
             {state.items.length} caixas | zoom {Math.round(zoomPan.zoom * 100)}%
           </div>
+
+          {tileHotkeysEnabled ? (
+            <div className="pointer-events-none absolute bottom-4 right-4 rounded-md border border-zinc-700 bg-zinc-950/80 px-3 py-2 text-xs text-zinc-400">
+              <span className="font-semibold text-zinc-200">Atalhos:</span> Ctrl+Enter aprovar e proximo · [ e ] tile ant/prox · N novo box · Del apaga
+            </div>
+          ) : null}
         </div>
 
         <PropertiesPanel

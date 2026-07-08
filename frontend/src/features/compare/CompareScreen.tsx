@@ -327,7 +327,21 @@ export function CompareScreen({ route, navigate }: CompareScreenProps) {
 
   function handleTileSaved() {
     setDatasetReloadVersion((version) => version + 1);
-    setDatasetListVersion((version) => version + 1);
+  }
+
+  // Atualiza o status do tile aprovado localmente (sem refetch) — evita o reload
+  // que causava a "cara de F5" e a corrida com a navegacao no loop de revisao.
+  function handleTileApproved(approvedRow: number, approvedCol: number) {
+    setDatasetPayload((prev) =>
+      prev === null
+        ? prev
+        : {
+            ...prev,
+            tiles: prev.tiles.map((tile) =>
+              tile.row === approvedRow && tile.col === approvedCol ? { ...tile, status: "revisado" } : tile,
+            ),
+          },
+    );
   }
 
   if (selectedDatasetName !== null && selectedTile !== null) {
@@ -339,6 +353,7 @@ export function CompareScreen({ route, navigate }: CompareScreenProps) {
         tiles={datasetPayload?.tiles ?? []}
         onBack={() => navigate(toDataset(selectedDatasetName))}
         onSaved={handleTileSaved}
+        onApproved={handleTileApproved}
         onOpenTile={(row, col) => navigate(toTile(selectedDatasetName, row, col))}
       />
     );
@@ -450,6 +465,7 @@ function TileEditor({
   tiles,
   onBack,
   onSaved,
+  onApproved,
   onOpenTile,
 }: {
   datasetName: string;
@@ -458,6 +474,7 @@ function TileEditor({
   tiles: TileSummary[];
   onBack: () => void;
   onSaved: () => void;
+  onApproved: (row: number, col: number) => void;
   onOpenTile: (row: number, col: number) => void;
 }) {
   const [editorState, editorDispatch] = useReducer(editorReducer, initialEditorState);
@@ -545,7 +562,7 @@ function TileEditor({
       .then((updated) => {
         savedRef.current = false;
         savedItemsRef.current = cloneItems(updated.gabarito_items);
-        onSaved();
+        onApproved(row, col);
         const pending = findNextPendingTile(sortedTiles, row, col);
         if (pending === null) {
           onBack();
