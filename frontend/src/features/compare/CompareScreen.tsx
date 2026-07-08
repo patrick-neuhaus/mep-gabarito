@@ -17,7 +17,7 @@ import {
 import type { Item } from "../../lib/parse";
 import { toDataset, toDatasets, toTile, type Route } from "../../lib/routes";
 import { Editor } from "../editor/Editor";
-import { editorReducer, initialEditorState } from "../editor/state";
+import { editorReducer, initialEditorState, itemsEqual } from "../editor/state";
 
 interface CompareScreenProps {
   route: Route;
@@ -196,6 +196,7 @@ export function CompareScreen({ route, navigate }: CompareScreenProps) {
 
   const production = useMemo(() => countProduction(datasetPayload?.tiles ?? []), [datasetPayload?.tiles]);
   const groups = useMemo(() => groupByRow(datasetPayload?.tiles ?? []), [datasetPayload?.tiles]);
+  const firstPendingTile = useMemo(() => findFirstPendingTile(datasetPayload?.tiles ?? []), [datasetPayload?.tiles]);
 
   async function handleCreateDataset(values: NewDatasetValues) {
     setCreatingDataset(true);
@@ -335,8 +336,10 @@ export function CompareScreen({ route, navigate }: CompareScreenProps) {
         datasetName={selectedDatasetName}
         row={selectedTile.row}
         col={selectedTile.col}
+        tiles={datasetPayload?.tiles ?? []}
         onBack={() => navigate(toDataset(selectedDatasetName))}
         onSaved={handleTileSaved}
+        onOpenTile={(row, col) => navigate(toTile(selectedDatasetName, row, col))}
       />
     );
   }
@@ -422,6 +425,11 @@ export function CompareScreen({ route, navigate }: CompareScreenProps) {
               premarkProgress={premarkProgress}
               onExport={() => void handleExportDataset()}
               onPremark={() => void handlePremarkDataset()}
+              onReviewPending={() => {
+                if (firstPendingTile !== null) {
+                  navigate(toTile(datasetPayload.dataset.name, firstPendingTile.row, firstPendingTile.col));
+                }
+              }}
             />
             {datasetPayload.tiles.length === 0 ? (
               <EmptyDatasetCard />
@@ -439,20 +447,28 @@ function TileEditor({
   datasetName,
   row,
   col,
+  tiles,
   onBack,
   onSaved,
+  onOpenTile,
 }: {
   datasetName: string;
   row: number;
   col: number;
+  tiles: TileSummary[];
   onBack: () => void;
   onSaved: () => void;
+  onOpenTile: (row: number, col: number) => void;
 }) {
   const [editorState, editorDispatch] = useReducer(editorReducer, initialEditorState);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saveMsg, setSaveMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const savedRef = useRef(false);
+  const savedItemsRef = useRef<Item[] | null>(null);
+  const sortedTiles = useMemo(() => [...tiles].sort(compareTileSummary), [tiles]);
+  const previousTile = useMemo(() => findAdjacentTile(sortedTiles, row, col, -1), [col, row, sortedTiles]);
+  const nextTile = useMemo(() => findAdjacentTile(sortedTiles, row, col, 1), [col, row, sortedTiles]);
 
   useEffect(() => {
     let cancelled = false;
@@ -462,6 +478,7 @@ function TileEditor({
       setError(null);
       setSaveMsg(null);
       savedRef.current = false;
+      savedItemsRef.current = null;
       try {
         const detail = await getTile(datasetName, row, col);
         if (cancelled) return;
@@ -489,6 +506,7 @@ function TileEditor({
         items: detail.gabarito_items,
         source_items: detail.gabarito_items,
       });
+      savedItemsRef.current = cloneItems(detail.gabarito_items);
     }
 
     void loadTile();
@@ -498,6 +516,9 @@ function TileEditor({
   }, [datasetName, row, col]);
 
   function handleBack() {
+    if (hasUnsavedChanges(editorState.items, savedItemsRef.current) && !window.confirm("Descartar edicoes nao salvas deste tile?")) {
+      return;
+    }
     if (savedRef.current) {
       onSaved();
     }
@@ -509,11 +530,44 @@ function TileEditor({
     patchTileGabarito(datasetName, row, col, items)
       .then((updated) => {
         savedRef.current = true;
+        savedItemsRef.current = cloneItems(updated.gabarito_items);
         setSaveMsg({ kind: "ok", text: `Gabarito salvo no banco (${updated.gabarito_items.length} dutos).` });
       })
       .catch((err) => {
         setSaveMsg({ kind: "err", text: errorMessage(err, "Falha ao salvar.") });
       });
+  }
+
+  function handleApproveAndNext(items: Item[]) {
+    const approvedItems = promoteIaItems(items);
+    setSaveMsg({ kind: "ok", text: "Aprovando..." });
+    patchTileGabarito(datasetName, row, col, approvedItems)
+      .then((updated) => {
+        savedRef.current = false;
+        savedItemsRef.current = cloneItems(updated.gabarito_items);
+        onSaved();
+        const pending = findNextPendingTile(sortedTiles, row, col);
+        if (pending === null) {
+          onBack();
+          return;
+        }
+        onOpenTile(pending.row, pending.col);
+      })
+      .catch((err) => {
+        setSaveMsg({ kind: "err", text: errorMessage(err, "Falha ao aprovar.") });
+      });
+  }
+
+  function openPreviousTile() {
+    if (previousTile !== null) {
+      onOpenTile(previousTile.row, previousTile.col);
+    }
+  }
+
+  function openNextTile() {
+    if (nextTile !== null) {
+      onOpenTile(nextTile.row, nextTile.col);
+    }
   }
 
   if (loading) {
@@ -541,7 +595,16 @@ function TileEditor({
 
   return (
     <div className="relative h-screen">
-      <Editor state={editorState} dispatch={editorDispatch} onBack={handleBack} onSave={handleSave} showClose={false} />
+      <Editor
+        state={editorState}
+        dispatch={editorDispatch}
+        onBack={handleBack}
+        onSave={handleSave}
+        onCorrigido={handleApproveAndNext}
+        onPreviousTile={openPreviousTile}
+        onNextTile={openNextTile}
+        showClose={false}
+      />
       {saveMsg !== null ? (
         <div
           className={[
@@ -819,6 +882,7 @@ function ProductionPanel({
   premarkProgress,
   onExport,
   onPremark,
+  onReviewPending,
 }: {
   counts: ProductionCounts;
   dataset: DatasetOut;
@@ -827,9 +891,11 @@ function ProductionPanel({
   premarkProgress: string | null;
   onExport: () => void;
   onPremark: () => void;
+  onReviewPending: () => void;
 }) {
   const reviewedLabel = `${counts.revisado}/${counts.total}`;
   const progress = counts.total === 0 ? 0 : Math.round((counts.revisado / counts.total) * 100);
+  const hasPending = counts.pre_marcado > 0;
 
   return (
     <section className="mb-6 rounded-lg border border-zinc-800 bg-zinc-900 p-4">
@@ -846,6 +912,14 @@ function ProductionPanel({
             onClick={onPremark}
           >
             {premarking ? "Pre-marcando..." : "Pre-marcar com IA"}
+          </button>
+          <button
+            type="button"
+            className="h-9 rounded-md border border-amber-400/70 px-4 text-sm font-semibold text-amber-200 hover:bg-amber-950/40 disabled:cursor-not-allowed disabled:opacity-60"
+            disabled={!hasPending}
+            onClick={onReviewPending}
+          >
+            Revisar pre-marcados
           </button>
           <button
             type="button"
@@ -1020,6 +1094,55 @@ function countProduction(tiles: TileSummary[]): ProductionCounts {
     counts[status] += 1;
   }
   return counts;
+}
+
+function findFirstPendingTile(tiles: TileSummary[]): TileSummary | null {
+  return [...tiles].sort(compareTileSummary).find(isPendingTile) ?? null;
+}
+
+function findNextPendingTile(tiles: TileSummary[], row: number, col: number): TileSummary | null {
+  return [...tiles]
+    .sort(compareTileSummary)
+    .filter((tile) => compareTilePosition(tile, row, col) > 0)
+    .find(isPendingTile) ?? null;
+}
+
+function findAdjacentTile(tiles: TileSummary[], row: number, col: number, direction: -1 | 1): TileSummary | null {
+  const index = tiles.findIndex((tile) => tile.row === row && tile.col === col);
+  if (index === -1) {
+    return null;
+  }
+  return tiles[index + direction] ?? null;
+}
+
+function isPendingTile(tile: TileSummary): boolean {
+  return normalizeTileStatus(tile.status) === "pre_marcado";
+}
+
+function compareTilePosition(tile: TileSummary, row: number, col: number): number {
+  if (tile.row !== row) {
+    return tile.row - row;
+  }
+  return tile.col - col;
+}
+
+function promoteIaItems(items: Item[]): Item[] {
+  return items.map((item) => ({
+    ...item,
+    bbox_2d: [...item.bbox_2d],
+    status: item.status === "ia" ? "confirmado" : item.status,
+  }));
+}
+
+function hasUnsavedChanges(items: Item[], savedItems: Item[] | null): boolean {
+  return savedItems !== null && !itemsEqual(items, savedItems);
+}
+
+function cloneItems(items: Item[]): Item[] {
+  return items.map((item) => ({
+    ...item,
+    bbox_2d: [...item.bbox_2d],
+  }));
 }
 
 function emptyCounts(total = 0): ProductionCounts {

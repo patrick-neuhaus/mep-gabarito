@@ -25,6 +25,8 @@ interface EditorProps {
   onSave?: (items: Item[]) => void;
   /** Save + mark validado + advance to next pending tile (review loop). */
   onCorrigido?: (items: Item[]) => void;
+  onPreviousTile?: () => void;
+  onNextTile?: () => void;
   /** "Fechar gabarito" (POST /gabaritos + download) — só no fluxo galeria. Default true. */
   showClose?: boolean;
 }
@@ -87,7 +89,7 @@ const categoryColors: Record<string, string> = {
 const colorOptions = ["", "blue", "red", "orange", "green", "yellow", "purple", "cyan", "pink", "gray"];
 const categoryOptions = ["", "novo", "existente", "demolir", "revisar", "suprimento"];
 
-export function Editor({ state, dispatch, onBack, onSave, onCorrigido, showClose = true }: EditorProps) {
+export function Editor({ state, dispatch, onBack, onSave, onCorrigido, onPreviousTile, onNextTile, showClose = true }: EditorProps) {
   const image = state.image;
   const zoomPan = useImageZoomPan({ minZoom: 0.1, maxZoom: 12, zoomFactor: 1.2 });
   const [dragState, setDragState] = useState<DragState | null>(null);
@@ -95,6 +97,7 @@ export function Editor({ state, dispatch, onBack, onSave, onCorrigido, showClose
   const [addDraft, setAddDraft] = useState<BBoxNorm | null>(null);
   const [closing, setClosing] = useState(false);
   const [closeMsg, setCloseMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const tileHotkeysEnabled = onCorrigido !== undefined || onPreviousTile !== undefined || onNextTile !== undefined;
 
   // --- Pan state (whiteboard model) ---
   const [spaceHeld, setSpaceHeld] = useState(false);
@@ -203,6 +206,26 @@ export function Editor({ state, dispatch, onBack, onSave, onCorrigido, showClose
       }
 
       const key = event.key.toLowerCase();
+      if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && onCorrigido !== undefined) {
+        event.preventDefault();
+        onCorrigido(state.items);
+        return;
+      }
+      if (event.key === "[" && onPreviousTile !== undefined) {
+        event.preventDefault();
+        onPreviousTile();
+        return;
+      }
+      if (event.key === "]" && onNextTile !== undefined) {
+        event.preventDefault();
+        onNextTile();
+        return;
+      }
+      if (tileHotkeysEnabled && key === "n" && !state.addMode) {
+        event.preventDefault();
+        dispatch({ type: "TOGGLE_ADD" });
+        return;
+      }
       if ((event.ctrlKey || event.metaKey) && key === "z") {
         event.preventDefault();
         dispatch({ type: event.shiftKey ? "REDO" : "UNDO" });
@@ -250,7 +273,7 @@ export function Editor({ state, dispatch, onBack, onSave, onCorrigido, showClose
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("keyup", handleKeyUp);
     };
-  }, [dispatch, handleFitToView, state.selectedId, viewportCenter, zoomPan]);
+  }, [dispatch, handleFitToView, onCorrigido, onNextTile, onPreviousTile, state.addMode, state.items, state.selectedId, tileHotkeysEnabled, viewportCenter, zoomPan]);
 
   // --- Move/resize/add drag (listeners globais, só quando dragState ativo) ---
   useEffect(() => {
@@ -677,9 +700,9 @@ function EditorToolbar({
           type="button"
           className="h-9 rounded-md bg-emerald-500 px-5 text-sm font-bold text-zinc-950 hover:bg-emerald-400"
           onClick={onCorrigido}
-          title="Marcar corrigido e ir pro próximo tile"
+          title="Aprovar e abrir o proximo tile pendente"
         >
-          Corrigido →
+          Aprovar e proximo
         </button>
         )}
       </div>
@@ -705,7 +728,7 @@ interface BboxItemProps {
 
 function BboxItem({ item, bbox, selected, colorScheme, image, spaceHeldRef, onSelect, onMoveStart, onResizeStart }: BboxItemProps) {
   const color = boxColor(item, colorScheme);
-  const style = boxStyle(bbox, color, selected, item.ambiguous);
+  const style = boxStyle(bbox, color, selected, item.ambiguous, item.status);
   const isTiny = isSmallBox(bbox, image);
 
   return (
@@ -1086,14 +1109,21 @@ function randomId(): string {
   return `item-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-function boxStyle(bbox: BBoxNorm, color: string, selected: boolean, ambiguous: boolean): CSSProperties {
+function boxStyle(bbox: BBoxNorm, color: string, selected: boolean, ambiguous: boolean, status: ItemStatus): CSSProperties {
+  const isAiPending = status === "ia";
+  const borderColor = selected ? "#f8fafc" : isAiPending ? "#f59e0b" : ambiguous ? "#facc15" : color;
+  const borderStyle = isAiPending || ambiguous ? "dashed" : "solid";
+  const shadowColor = isAiPending ? "#f59e0b" : ambiguous ? "#facc15" : "#22d3ee";
+
   return {
     ...bboxStyle(bbox),
-    border: `2px ${ambiguous ? "dashed" : "solid"} ${selected ? "#f8fafc" : ambiguous ? "#facc15" : color}`,
-    backgroundColor: `${color}22`,
+    border: `2px ${borderStyle} ${borderColor}`,
+    backgroundColor: isAiPending ? "rgba(245, 158, 11, 0.16)" : `${color}22`,
     boxShadow: selected
-      ? `0 0 0 2px #0f172a, 0 0 0 5px ${ambiguous ? "#facc15" : "#22d3ee"}`
-      : ambiguous
+      ? `0 0 0 2px #0f172a, 0 0 0 5px ${shadowColor}`
+      : isAiPending
+        ? "0 0 0 2px rgba(245, 158, 11, 0.30)"
+        : ambiguous
         ? "0 0 0 2px rgba(250, 204, 21, 0.35)"
         : "none",
     cursor: "move",
