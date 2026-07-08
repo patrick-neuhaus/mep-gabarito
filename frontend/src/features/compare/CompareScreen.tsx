@@ -449,7 +449,7 @@ export function CompareScreen({ route, navigate }: CompareScreenProps) {
             {datasetPayload.tiles.length === 0 ? (
               <EmptyDatasetCard />
             ) : (
-              <TileGroups groups={groups} onOpen={(row, col) => navigate(toTile(datasetPayload.dataset.name, row, col))} />
+              <TileGroups groups={groups} datasetName={datasetPayload.dataset.name} onOpen={(row, col) => navigate(toTile(datasetPayload.dataset.name, row, col))} />
             )}
           </>
         )}
@@ -990,7 +990,7 @@ function Metric({
   );
 }
 
-function TileGroups({ groups, onOpen }: { groups: RowGroup[]; onOpen: (row: number, col: number) => void }) {
+function TileGroups({ groups, datasetName, onOpen }: { groups: RowGroup[]; datasetName: string; onOpen: (row: number, col: number) => void }) {
   return (
     <div className="space-y-8">
       {groups.map((group) => (
@@ -1001,7 +1001,7 @@ function TileGroups({ groups, onOpen }: { groups: RowGroup[]; onOpen: (row: numb
           </div>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {group.tiles.map((tile) => (
-              <TileCard key={`${tile.row}_${tile.col}`} tile={tile} onOpen={() => onOpen(tile.row, tile.col)} />
+              <TileCard key={`${tile.row}_${tile.col}`} datasetName={datasetName} tile={tile} onOpen={() => onOpen(tile.row, tile.col)} />
             ))}
           </div>
         </section>
@@ -1010,37 +1010,54 @@ function TileGroups({ groups, onOpen }: { groups: RowGroup[]; onOpen: (row: numb
   );
 }
 
-function TileCard({ tile, onOpen }: { tile: TileSummary; onOpen: () => void }) {
+function TileCard({ datasetName, tile, onOpen }: { datasetName: string; tile: TileSummary; onOpen: () => void }) {
   const status = normalizeTileStatus(tile.status);
 
   return (
-    <article className="rounded-lg border border-zinc-800 bg-zinc-900 p-4">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="truncate text-base font-semibold text-zinc-100">
-            Linha {tile.row} - Coluna {tile.col}
-          </p>
-          <p className="mt-1 text-xs text-zinc-500">
-            {tile.image_width}x{tile.image_height}px
-          </p>
-        </div>
-        <StatusPill status={status} />
-      </div>
-
-      <div className="mt-4 grid grid-cols-2 gap-2 text-sm">
-        <SmallStat label="Dutos" value={tile.gabarito_count} />
-        <SmallStat label="Status" value={statusLabel(status)} tone={statusTone(status)} />
-      </div>
-
+    <article className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900">
+      {/* Preview do tile: triagem visual rapida. Grayscale casa com o app; lazy pra
+          nao disparar 70 requests de imagem de uma vez; borda inferior = status. */}
       <button
         type="button"
-        className="mt-4 h-9 w-full rounded-md bg-cyan-400 px-3 text-sm font-semibold text-zinc-950 hover:bg-cyan-300"
         onClick={onOpen}
+        title={`Abrir tile ${tile.row}_${tile.col}`}
+        className={`relative block h-32 w-full overflow-hidden border-b-2 bg-zinc-950 ${thumbBorderClass(status)}`}
       >
-        Abrir editor
+        <img
+          src={tileImageUrl(datasetName, tile.row, tile.col)}
+          alt={`Tile ${tile.row} ${tile.col}`}
+          loading="lazy"
+          className="h-full w-full object-cover opacity-90"
+          style={{ filter: "grayscale(1)" }}
+        />
+        <div className="absolute right-2 top-2">
+          <StatusPill status={status} />
+        </div>
       </button>
+
+      <div className="p-4">
+        <p className="truncate text-sm font-semibold text-zinc-100">
+          Linha {tile.row} · Coluna {tile.col}
+        </p>
+        <p className="mt-1 text-xs text-zinc-500">
+          {tile.gabarito_count} dutos · {statusLabel(status)}
+        </p>
+        <button
+          type="button"
+          className="mt-3 h-9 w-full rounded-md bg-cyan-400 px-3 text-sm font-semibold text-zinc-950 hover:bg-cyan-300"
+          onClick={onOpen}
+        >
+          Abrir editor
+        </button>
+      </div>
     </article>
   );
+}
+
+function thumbBorderClass(status: TileProductionStatus): string {
+  if (status === "revisado") return "border-emerald-400/70";
+  if (status === "pre_marcado") return "border-amber-400/70";
+  return "border-zinc-700";
 }
 
 function StatusPill({ status }: { status: TileProductionStatus }) {
