@@ -612,6 +612,14 @@ def _dataset_out(dataset: Dataset, tile_count: int, ia_count: int) -> DatasetOut
 
 def _tile_summary(tile: Tile) -> TileSummary:
     ia_items = tile.ia_items
+    gabarito_items = tile.gabarito_items
+    tile_status = (
+        "vazio"
+        if len(gabarito_items) == 0
+        else "pre_marcado"
+        if all(item.get("status") == "ia" for item in gabarito_items)
+        else "revisado"
+    )
     return TileSummary(
         row=tile.row,
         col=tile.col,
@@ -619,8 +627,9 @@ def _tile_summary(tile: Tile) -> TileSummary:
         image_height=tile.image_height,
         has_gabarito=True,
         has_ia=ia_items is not None,
-        gabarito_count=len(tile.gabarito_items),
+        gabarito_count=len(gabarito_items),
         ia_count=0 if ia_items is None else len(ia_items),
+        status=tile_status,
     )
 
 

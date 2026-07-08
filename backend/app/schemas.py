@@ -107,6 +107,7 @@ class TileSummary(BaseModel):
     has_ia: bool
     gabarito_count: int
     ia_count: int
+    status: str
 
 
 class TileDetail(BaseModel):

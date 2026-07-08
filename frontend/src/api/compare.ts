@@ -23,6 +23,7 @@ export interface TileSummary {
   has_ia: boolean;
   gabarito_count: number;
   ia_count: number;
+  status: "vazio" | "pre_marcado" | "revisado" | string;
 }
 
 export interface TileDetail {
