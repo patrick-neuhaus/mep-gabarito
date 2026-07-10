@@ -107,6 +107,7 @@ class TileSummary(BaseModel):
     has_ia: bool
     gabarito_count: int
     ia_count: int
+    status: str
 
 
 class TileDetail(BaseModel):
@@ -116,6 +117,10 @@ class TileDetail(BaseModel):
     image_height: int
     gabarito_items: list[dict[str, Any]]
     ia_items: list[dict[str, Any]] | None
+
+
+class TileGabaritoPatch(BaseModel):
+    gabarito_items: list[dict[str, Any]]
 
 
 class TileUpload(BaseModel):

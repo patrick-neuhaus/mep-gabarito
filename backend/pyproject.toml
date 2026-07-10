@@ -11,9 +11,12 @@ dependencies = [
   "sqlalchemy>=2",
   "psycopg[binary]",
   "alembic",
+  "pillow",
+  "python-multipart",
   "structlog",
   "opentelemetry-instrumentation-fastapi",
   "prometheus-fastapi-instrumentator",
+  "google-genai",
 ]
 
 [tool.uv]

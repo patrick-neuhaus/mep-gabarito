@@ -23,6 +23,7 @@ export interface TileSummary {
   has_ia: boolean;
   gabarito_count: number;
   ia_count: number;
+  status: "vazio" | "pre_marcado" | "revisado" | string;
 }
 
 export interface TileDetail {
@@ -53,6 +54,14 @@ export interface UploadTileBody {
   ia_items?: Item[];
 }
 
+export interface UploadDatasetBody {
+  name: string;
+  tile_side: number;
+  overlap: number;
+  image: File;
+  legend: File;
+}
+
 export interface UploadTilesResult {
   inserted: number;
   updated: number;
@@ -68,6 +77,21 @@ export function createDataset(body: CreateDatasetBody): Promise<DatasetOut> {
     method: "POST",
     headers: mutationHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(body),
+  });
+}
+
+export function uploadDataset(body: UploadDatasetBody): Promise<DatasetOut> {
+  const form = new FormData();
+  form.set("name", body.name);
+  form.set("tile_side", String(body.tile_side));
+  form.set("overlap", String(body.overlap));
+  form.set("image", body.image);
+  form.set("legend", body.legend);
+
+  return fetchJson<DatasetOut>("/datasets/upload", {
+    method: "POST",
+    headers: mutationHeaders(),
+    body: form,
   });
 }
 
@@ -98,8 +122,39 @@ export async function deleteDataset(name: string): Promise<void> {
   });
 }
 
+export function patchTileGabarito(
+  name: string,
+  row: number,
+  col: number,
+  gabaritoItems: Item[],
+): Promise<TileDetail> {
+  return fetchJson<TileDetail>(`/datasets/${encodeURIComponent(name)}/tiles/${row}/${col}/gabarito`, {
+    method: "PATCH",
+    headers: mutationHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ gabarito_items: gabaritoItems }),
+  });
+}
+
+export function premarkTile(name: string, row: number, col: number): Promise<TileDetail> {
+  return fetchJson<TileDetail>(`/datasets/${encodeURIComponent(name)}/tiles/${row}/${col}/premark`, {
+    method: "POST",
+    headers: mutationHeaders(),
+  });
+}
+
 export function tileImageUrl(name: string, row: number, col: number): string {
   return `${API}/datasets/${encodeURIComponent(name)}/tiles/${row}/${col}/image`;
+}
+
+export async function downloadDatasetExport(name: string): Promise<Blob> {
+  const response = await fetch(`${API}/datasets/${encodeURIComponent(name)}/export.png`, {
+    headers: mutationHeaders(),
+  });
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    throw new Error(`API ${response.status}: ${detail || response.statusText}`);
+  }
+  return response.blob();
 }
 
 async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
